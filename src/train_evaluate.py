@@ -1,0 +1,482 @@
+"""End-to-end training, evaluation, cross-validation, slice analysis, and interpretability pipeline."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+import warnings
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+import shap
+from lightgbm import early_stopping as lgb_early_stopping, log_evaluation as lgb_log_evaluation
+from sklearn.inspection import permutation_importance
+from sklearn.linear_model import RidgeCV
+from sklearn.model_selection import GroupShuffleSplit, KFold, StratifiedKFold, train_test_split
+
+from src.models import (
+    KerasTabularRegressor,
+    PyTorchTabularRegressor,
+    TwoStageHurdleRegressor,
+    bootstrap_metric_ci,
+    build_model_zoo,
+    compute_regression_metrics,
+)
+from src.preprocessing import (
+    RestaurantFeatureEngineer,
+    clean_raw_dataset,
+    load_raw_dataset,
+    make_stratified_bins,
+)
+
+warnings.filterwarnings("ignore", category=UserWarning)
+warnings.filterwarnings("ignore", category=FutureWarning)
+
+
+def _fit_single_model(name: str, model, X_train, y_train, X_val, y_val):
+    t0 = time.perf_counter()
+    if "XGBoost" in name:
+        model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
+    elif "LightGBM" in name:
+        model.fit(
+            X_train,
+            y_train,
+            eval_set=[(X_val, y_val)],
+            callbacks=[lgb_early_stopping(40, verbose=False), lgb_log_evaluation(0)],
+        )
+    elif isinstance(model, (PyTorchTabularRegressor, KerasTabularRegressor, TwoStageHurdleRegressor)):
+        model.fit(X_train, y_train, eval_set=(X_val, y_val))
+    else:
+        model.fit(X_train, y_train)
+    train_sec = time.perf_counter() - t0
+    return model, train_sec
+
+
+def _predict_clipped(model, X, clip_min: float, clip_max: float) -> tuple[np.ndarray, float]:
+    t0 = time.perf_counter()
+    preds = np.asarray(model.predict(X), dtype=float)
+    preds = np.clip(preds, clip_min, clip_max)
+    pred_ms = (time.perf_counter() - t0) * 1000.0
+    return preds, pred_ms
+
+
+def create_stratified_splits(
+    df_clean: pd.DataFrame, random_state: int = 42
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Create shared 70/15/15 stratified Train/Validation/Test splits before any fitting."""
+    strata = make_stratified_bins(df_clean["Aggregate rating"])
+    idx_all = np.arange(len(df_clean))
+    idx_train, idx_temp = train_test_split(
+        idx_all, test_size=0.30, stratify=strata, random_state=random_state
+    )
+    strata_temp = strata.iloc[idx_temp]
+    idx_val, idx_test = train_test_split(
+        idx_temp, test_size=0.50, stratify=strata_temp, random_state=random_state
+    )
+    return (
+        df_clean.iloc[idx_train].reset_index(drop=True),
+        df_clean.iloc[idx_val].reset_index(drop=True),
+        df_clean.iloc[idx_test].reset_index(drop=True),
+    )
+
+
+def run_benchmark_on_splits(
+    df_train: pd.DataFrame,
+    df_val: pd.DataFrame,
+    df_test: pd.DataFrame,
+    track_name: str,
+    include_votes: bool = True,
+    include_keras: bool = True,
+    include_hurdle: bool = True,
+    clip_min: float = 0.0,
+    clip_max: float = 4.9,
+    random_state: int = 42,
+) -> dict:
+    """Fit preprocessing strictly on df_train, train all models, and evaluate with CIs & slices."""
+    y_train = df_train["Aggregate rating"].to_numpy(dtype=float)
+    y_val = df_val["Aggregate rating"].to_numpy(dtype=float)
+    y_test = df_test["Aggregate rating"].to_numpy(dtype=float)
+
+    fe = RestaurantFeatureEngineer(include_votes=include_votes, random_state=random_state)
+    X_train = fe.fit_transform(df_train, y_train)
+    X_val = fe.transform(df_val)
+    X_test = fe.transform(df_test)
+
+    n_features = X_train.shape[1]
+    zoo = build_model_zoo(
+        random_state=random_state,
+        clip_min=clip_min,
+        clip_max=clip_max,
+        include_keras=include_keras,
+        include_hurdle=include_hurdle,
+    )
+
+    results = []
+    fitted_models = {}
+    predictions = {}
+
+    for name, model in zoo.items():
+        fitted, train_sec = _fit_single_model(name, model, X_train, y_train, X_val, y_val)
+        pred_train, _ = _predict_clipped(fitted, X_train, clip_min, clip_max)
+        pred_val, _ = _predict_clipped(fitted, X_val, clip_min, clip_max)
+        pred_test, pred_ms = _predict_clipped(fitted, X_test, clip_min, clip_max)
+
+        m_train = compute_regression_metrics(y_train, pred_train, n_features)
+        m_val = compute_regression_metrics(y_val, pred_val, n_features)
+        m_test = compute_regression_metrics(y_test, pred_test, n_features)
+        cis = bootstrap_metric_ci(y_test, pred_test, n_boot=1000, seed=random_state)
+
+        row = {
+            "track": track_name,
+            "model": name,
+            "train_mse": m_train["mse"],
+            "train_rmse": m_train["rmse"],
+            "train_r2": m_train["r2"],
+            "val_mse": m_val["mse"],
+            "val_rmse": m_val["rmse"],
+            "val_r2": m_val["r2"],
+            "test_mse": m_test["mse"],
+            "test_rmse": m_test["rmse"],
+            "test_mae": m_test["mae"],
+            "test_medae": m_test["medae"],
+            "test_r2": m_test["r2"],
+            "test_adj_r2": m_test["adj_r2"],
+            "rmse_ci95_low": cis["rmse_ci95"][0],
+            "rmse_ci95_high": cis["rmse_ci95"][1],
+            "mae_ci95_low": cis["mae_ci95"][0],
+            "mae_ci95_high": cis["mae_ci95"][1],
+            "r2_ci95_low": cis["r2_ci95"][0],
+            "r2_ci95_high": cis["r2_ci95"][1],
+            "train_sec": train_sec,
+            "infer_ms": pred_ms,
+        }
+        if (y_test == 0).any():
+            rated_test_mask = y_test > 0
+            m_rated_slice = compute_regression_metrics(y_test[rated_test_mask], pred_test[rated_test_mask])
+            row["rated_slice_rmse"] = m_rated_slice["rmse"]
+            row["rated_slice_mae"] = m_rated_slice["mae"]
+            row["rated_slice_r2"] = m_rated_slice["r2"]
+
+        results.append(row)
+        fitted_models[name] = fitted
+        predictions[name] = {"train": pred_train, "val": pred_val, "test": pred_test}
+
+    results_df = pd.DataFrame(results).sort_values("val_rmse").reset_index(drop=True)
+    return {
+        "results_df": results_df,
+        "fe": fe,
+        "df_train": df_train,
+        "df_val": df_val,
+        "df_test": df_test,
+        "X_train": X_train,
+        "X_val": X_val,
+        "X_test": X_test,
+        "y_train": y_train,
+        "y_val": y_val,
+        "y_test": y_test,
+        "models": fitted_models,
+        "predictions": predictions,
+    }
+
+
+def run_5fold_cv_top_models(df_clean: pd.DataFrame, include_votes: bool = True, random_state: int = 42) -> pd.DataFrame:
+    """Run strict leakage-free 5-fold cross-validation where preprocessing fits inside each fold."""
+    y = df_clean["Aggregate rating"].to_numpy(dtype=float)
+    is_bimodal = (y == 0).any()
+    if is_bimodal:
+        strata = make_stratified_bins(df_clean["Aggregate rating"])
+        splitter = StratifiedKFold(n_splits=5, shuffle=True, random_state=random_state)
+        splits = list(splitter.split(df_clean, strata))
+    else:
+        splitter = KFold(n_splits=5, shuffle=True, random_state=random_state)
+        splits = list(splitter.split(df_clean))
+
+    from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
+    from xgboost import XGBRegressor
+    from lightgbm import LGBMRegressor
+
+    cv_records = []
+    for fold, (tr_idx, te_idx) in enumerate(splits, 1):
+        df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
+        df_te = df_clean.iloc[te_idx].reset_index(drop=True)
+        y_tr = df_tr["Aggregate rating"].to_numpy(dtype=float)
+        y_te = df_te["Aggregate rating"].to_numpy(dtype=float)
+
+        fe = RestaurantFeatureEngineer(include_votes=include_votes, random_state=random_state)
+        X_tr = fe.fit_transform(df_tr, y_tr)
+        X_te = fe.transform(df_te)
+
+        candidates = {
+            "Ridge Regression (CV)": RidgeCV(alphas=np.logspace(-2, 3, 25)),
+            "Random Forest": RandomForestRegressor(
+                n_estimators=250, max_depth=16, min_samples_leaf=5, max_features=0.7, random_state=random_state, n_jobs=-1
+            ),
+            "HistGradientBoosting": HistGradientBoostingRegressor(
+                max_iter=350, learning_rate=0.04, max_leaf_nodes=31, min_samples_leaf=20, l2_regularization=1.0, random_state=random_state
+            ),
+            "XGBoost": XGBRegressor(
+                n_estimators=400, learning_rate=0.03, max_depth=5, subsample=0.85, colsample_bytree=0.8, reg_alpha=0.5, reg_lambda=2.0, min_child_weight=5, random_state=random_state, n_jobs=-1
+            ),
+            "LightGBM": LGBMRegressor(
+                n_estimators=400, learning_rate=0.03, num_leaves=31, subsample=0.85, colsample_bytree=0.8, reg_alpha=0.5, reg_lambda=2.0, min_child_samples=20, random_state=random_state, n_jobs=-1, verbose=-1
+            ),
+        }
+        clip_lo = 0.0 if is_bimodal else 1.8
+        for name, mdl in candidates.items():
+            mdl.fit(X_tr, y_tr)
+            pred = np.clip(mdl.predict(X_te), clip_lo, 4.9)
+            m = compute_regression_metrics(y_te, pred)
+            cv_records.append({"fold": fold, "model": name, "rmse": m["rmse"], "mae": m["mae"], "r2": m["r2"]})
+
+    cv_df = pd.DataFrame(cv_records)
+    summary = cv_df.groupby("model")[["rmse", "mae", "r2"]].agg(["mean", "std"]).reset_index()
+    summary.columns = ["model", "cv_rmse_mean", "cv_rmse_std", "cv_mae_mean", "cv_mae_std", "cv_r2_mean", "cv_r2_std"]
+    return summary.sort_values("cv_rmse_mean").reset_index(drop=True)
+
+
+def run_chain_group_sensitivity(df_clean: pd.DataFrame, random_state: int = 42) -> dict[str, float]:
+    """Verify generalization to completely unseen restaurant brands via GroupShuffleSplit on Restaurant Name."""
+    gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=random_state)
+    tr_idx, te_idx = next(gss.split(df_clean, df_clean["Aggregate rating"], groups=df_clean["Restaurant Name"]))
+    df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
+    df_te = df_clean.iloc[te_idx].reset_index(drop=True)
+    y_tr = df_tr["Aggregate rating"].to_numpy(dtype=float)
+    y_te = df_te["Aggregate rating"].to_numpy(dtype=float)
+
+    fe = RestaurantFeatureEngineer(include_votes=True, random_state=random_state)
+    X_tr = fe.fit_transform(df_tr, y_tr)
+    X_te = fe.transform(df_te)
+
+    from xgboost import XGBRegressor
+    xgb = XGBRegressor(
+        n_estimators=400, learning_rate=0.03, max_depth=5, subsample=0.85,
+        colsample_bytree=0.8, reg_alpha=0.5, reg_lambda=2.0, min_child_weight=5,
+        random_state=random_state, n_jobs=-1
+    )
+    xgb.fit(X_tr, y_tr)
+    pred_te = np.clip(xgb.predict(X_te), 0.0, 4.9)
+    m_all = compute_regression_metrics(y_te, pred_te)
+    rated_mask = y_te > 0
+    m_rated = compute_regression_metrics(y_te[rated_mask], pred_te[rated_mask])
+    return {
+        "group_test_rows": int(len(df_te)),
+        "group_all_rmse": m_all["rmse"],
+        "group_all_r2": m_all["r2"],
+        "group_rated_rmse": m_rated["rmse"],
+        "group_rated_r2": m_rated["r2"],
+    }
+
+
+def run_diagnostic_ablations(track_a: dict, random_state: int = 42) -> dict[str, dict[str, float]]:
+    """Quantify (1) Target Leakage trap from Rating color/text, and (2) Votes>=4 threshold effect on Ridge."""
+    X_tr, y_tr = track_a["X_train"], track_a["y_train"]
+    X_te, y_te = track_a["X_test"], track_a["y_test"]
+    df_tr, df_te = track_a["df_train"], track_a["df_test"]
+
+    # 1. Target Leakage Demonstration (naive Ridge including Rating color/text)
+    leak_tr = pd.get_dummies(df_tr[["Rating color", "Rating text"]], drop_first=False).astype(float)
+    leak_te = pd.get_dummies(df_te[["Rating color", "Rating text"]], drop_first=False).reindex(columns=leak_tr.columns, fill_value=0.0).astype(float)
+    ridge_leak = RidgeCV(alphas=np.logspace(-2, 3, 15)).fit(pd.concat([X_tr, leak_tr], axis=1), y_tr)
+    pred_leak = np.clip(ridge_leak.predict(pd.concat([X_te, leak_te], axis=1)), 0.0, 4.9)
+    m_leak = compute_regression_metrics(y_te, pred_leak)
+
+    # 2. Ridge with piecewise Votes>=4 threshold indicator
+    X_tr_pw = X_tr.copy()
+    X_te_pw = X_te.copy()
+    X_tr_pw["has_min_4_votes"] = (df_tr["Votes"].to_numpy() >= 4).astype(float)
+    X_te_pw["has_min_4_votes"] = (df_te["Votes"].to_numpy() >= 4).astype(float)
+    ridge_pw = RidgeCV(alphas=np.logspace(-2, 3, 15)).fit(X_tr_pw, y_tr)
+    pred_pw = np.clip(ridge_pw.predict(X_te_pw), 0.0, 4.9)
+    m_pw = compute_regression_metrics(y_te, pred_pw)
+
+    return {
+        "naive_with_target_leakage": {"rmse": m_leak["rmse"], "r2": m_leak["r2"]},
+        "ridge_with_votes_threshold_basis": {"rmse": m_pw["rmse"], "r2": m_pw["r2"]},
+    }
+
+
+def compute_slice_analysis(df_test: pd.DataFrame, y_test: np.ndarray, y_pred: np.ndarray) -> pd.DataFrame:
+    """Evaluate model errors across business slices: Rating status, Geography, and Price range."""
+    slices = []
+    slice_defs = [
+        ("All Test Restaurants", np.ones(len(y_test), dtype=bool)),
+        ("Rated Only (Rating > 0)", y_test > 0),
+        ("Unrated (Rating == 0)", y_test == 0),
+        ("India (Country Code 1)", df_test["Country Code"].to_numpy() == 1),
+        ("International (Country != 1)", df_test["Country Code"].to_numpy() != 1),
+    ]
+    for pr in sorted(df_test["Price range"].unique()):
+        slice_defs.append((f"Price Range {pr}", df_test["Price range"].to_numpy() == pr))
+
+    for label, mask in slice_defs:
+        n = int(mask.sum())
+        if n < 5:
+            continue
+        yt = y_test[mask]
+        yp = y_pred[mask]
+        rmse = float(np.sqrt(np.mean((yt - yp) ** 2)))
+        mae = float(np.mean(np.abs(yt - yp)))
+        r2 = float(1.0 - np.sum((yt - yp) ** 2) / np.sum((yt - np.mean(yt)) ** 2)) if np.var(yt) > 0 else float("nan")
+        slices.append({
+            "slice": label,
+            "count": n,
+            "mean_actual": float(np.mean(yt)),
+            "mean_pred": float(np.mean(yp)),
+            "bias": float(np.mean(yp - yt)),
+            "rmse": rmse,
+            "mae": mae,
+            "r2": r2,
+        })
+    return pd.DataFrame(slices)
+
+
+def compute_shap_summary(model, X_test: pd.DataFrame) -> pd.DataFrame:
+    """Compute exact TreeExplainer SHAP global feature importances & mean directional correlation."""
+    explainer = shap.TreeExplainer(model)
+    shap_values = explainer.shap_values(X_test)
+    mean_abs = np.abs(shap_values).mean(axis=0)
+    corrs = []
+    for j in range(X_test.shape[1]):
+        col_vals = X_test.iloc[:, j].to_numpy()
+        sv = shap_values[:, j]
+        if np.std(col_vals) > 1e-12 and np.std(sv) > 1e-12:
+            corrs.append(float(np.corrcoef(col_vals, sv)[0, 1]))
+        else:
+            corrs.append(0.0)
+    return pd.DataFrame({
+        "feature": X_test.columns,
+        "mean_abs_shap": mean_abs,
+        "direction_corr": corrs,
+    }).sort_values("mean_abs_shap", ascending=False).reset_index(drop=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train & evaluate restaurant rating models.")
+    parser.add_argument("--csv", default=r"c:\Users\Suborno\task-1\Dataset .csv")
+    parser.add_argument("--out-dir", default=r"c:\Users\Suborno\task-1\reports")
+    parser.add_argument("--model-dir", default=r"c:\Users\Suborno\task-1\models")
+    parser.add_argument("--skip-keras", action="store_true")
+    args = parser.parse_args()
+
+    out_dir = Path(args.out_dir)
+    model_dir = Path(args.model_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model_dir.mkdir(parents=True, exist_ok=True)
+
+    raw_df = load_raw_dataset(args.csv)
+    clean_df, audit = clean_raw_dataset(raw_df, drop_qa_rows=True)
+    print(f"Audit: {audit}")
+
+    # Shared stratified 70/15/15 splits
+    df_train_a, df_val_a, df_test_a = create_stratified_splits(clean_df, random_state=42)
+    df_train_b = df_train_a[df_train_a["Aggregate rating"] > 0].reset_index(drop=True)
+    df_val_b = df_val_a[df_val_a["Aggregate rating"] > 0].reset_index(drop=True)
+    df_test_b = df_test_a[df_test_a["Aggregate rating"] > 0].reset_index(drop=True)
+
+    # Track A: Full Dataset (n = 9,550)
+    track_a = run_benchmark_on_splits(
+        df_train_a, df_val_a, df_test_a,
+        track_name="Full Dataset (n=9,550)",
+        include_votes=True,
+        include_keras=not args.skip_keras,
+        include_hurdle=True,
+        clip_min=0.0,
+        clip_max=4.9,
+    )
+    print("\n=== TRACK A: FULL DATASET TEST METRICS ===")
+    cols_show = ["model", "val_rmse", "test_mse", "test_rmse", "test_mae", "test_r2", "rated_slice_rmse", "rated_slice_r2"]
+    print(track_a["results_df"][cols_show].round(4).to_string(index=False))
+
+    # Track B: Rated-Only Quality Benchmark (exact same 1,111 test restaurants!)
+    track_b = run_benchmark_on_splits(
+        df_train_b, df_val_b, df_test_b,
+        track_name="Rated Restaurants Only (n=7,403)",
+        include_votes=True,
+        include_keras=not args.skip_keras,
+        include_hurdle=False,
+        clip_min=1.8,
+        clip_max=4.9,
+    )
+    print("\n=== TRACK B: RATED-ONLY TEST METRICS (SAME 1,111 TEST RESTAURANTS) ===")
+    cols_b = ["model", "val_rmse", "test_mse", "test_rmse", "test_mae", "test_r2", "test_adj_r2"]
+    print(track_b["results_df"][cols_b].round(4).to_string(index=False))
+
+    # Track C: Cold-Start Pre-Launch Ablation (same 1,111 rated test restaurants, NO Votes)
+    track_c = run_benchmark_on_splits(
+        df_train_b, df_val_b, df_test_b,
+        track_name="Cold-Start Pre-Launch (No Votes, n=7,403)",
+        include_votes=False,
+        include_keras=not args.skip_keras,
+        include_hurdle=False,
+        clip_min=1.8,
+        clip_max=4.9,
+    )
+    print("\n=== TRACK C: COLD-START (NO VOTES) TEST METRICS ===")
+    print(track_c["results_df"][cols_b].round(4).to_string(index=False))
+
+    # 5-fold CV on Track A & Track B
+    rated_df = clean_df[clean_df["Aggregate rating"] > 0].reset_index(drop=True)
+    cv_a = run_5fold_cv_top_models(clean_df, include_votes=True)
+    cv_b = run_5fold_cv_top_models(rated_df, include_votes=True)
+    print("\n=== 5-FOLD CV (FULL DATASET) ===")
+    print(cv_a.round(4).to_string(index=False))
+    print("\n=== 5-FOLD CV (RATED ONLY) ===")
+    print(cv_b.round(4).to_string(index=False))
+
+    # Chain Group Sensitivity Check & Diagnostic Ablations
+    grp_metrics = run_chain_group_sensitivity(clean_df)
+    ablations = run_diagnostic_ablations(track_a)
+    print("\n=== GROUP SHUFFLE SPLIT BY RESTAURANT NAME ===", grp_metrics)
+    print("=== DIAGNOSTIC ABLATIONS ===", ablations)
+
+    # Slice Error Analysis & Interpretability
+    best_a_name = track_a["results_df"].iloc[0]["model"]
+    best_a_model = track_a["models"][best_a_name]
+    best_a_pred = track_a["predictions"][best_a_name]["test"]
+    slice_df = compute_slice_analysis(track_a["df_test"], track_a["y_test"], best_a_pred)
+
+    best_b_name = track_b["results_df"].iloc[0]["model"]
+    best_b_model = track_b["models"][best_b_name]
+    perm_b = permutation_importance(
+        best_b_model, track_b["X_test"], track_b["y_test"],
+        n_repeats=15, random_state=42, scoring="neg_root_mean_squared_error",
+    )
+    perm_b_df = pd.DataFrame({
+        "feature": track_b["X_test"].columns,
+        "importance_mean": perm_b.importances_mean,
+        "importance_std": perm_b.importances_std,
+    }).sort_values("importance_mean", ascending=False).head(25)
+
+    xgb_b = track_b["models"]["XGBoost"]
+    shap_b_df = compute_shap_summary(xgb_b, track_b["X_test"]).head(25)
+    print(f"\n=== TOP 20 SHAP QUALITY DRIVERS (Track B XGBoost) ===")
+    print(shap_b_df.head(20).round(4).to_string(index=False))
+
+    # Save reports and artifacts
+    track_a["results_df"].to_csv(out_dir / "track_a_full_metrics.csv", index=False)
+    track_b["results_df"].to_csv(out_dir / "track_b_rated_metrics.csv", index=False)
+    track_c["results_df"].to_csv(out_dir / "track_c_coldstart_metrics.csv", index=False)
+    cv_a.to_csv(out_dir / "cv_5fold_full.csv", index=False)
+    cv_b.to_csv(out_dir / "cv_5fold_rated.csv", index=False)
+    slice_df.to_csv(out_dir / "slice_analysis_best_full.csv", index=False)
+    perm_b_df.to_csv(out_dir / "permutation_importance_rated.csv", index=False)
+    shap_b_df.to_csv(out_dir / "shap_importance_rated.csv", index=False)
+
+    joblib.dump({"feature_engineer": track_a["fe"], "model": best_a_model, "model_name": best_a_name}, model_dir / "best_full_pipeline.joblib")
+    joblib.dump({"feature_engineer": track_b["fe"], "model": best_b_model, "model_name": best_b_name}, model_dir / "best_rated_pipeline.joblib")
+
+    summary_payload = {
+        "audit": audit.__dict__,
+        "best_full_model": best_a_name,
+        "best_rated_model": best_b_name,
+        "group_sensitivity": grp_metrics,
+        "ablations": ablations,
+    }
+    (out_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
