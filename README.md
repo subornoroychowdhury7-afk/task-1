@@ -1,34 +1,34 @@
 # Predict Restaurant Ratings — Cognifyz ML Internship (Task 1)
 
-A production-grade, leakage-free machine learning and deep learning solution for **Cognifyz Technologies Machine Learning Internship — Task 1: Predict Restaurant Ratings**, built for both **Jupyter Notebook** and **Google Colab**.
+A modular, leakage-free, and unit-tested machine learning pipeline for **Cognifyz Technologies Machine Learning Internship — Task 1: Predict Restaurant Ratings**, supporting local Python CLI execution, automated testing via `pytest`, Jupyter Notebook exploration, and Google Colab execution from a single canonical source implementation in [`src/`](src/).
 
 ---
 
-## 1. Key Results Summary
+## 1. Benchmark Architecture & Key Results
 
-All experiments use a strictly leakage-free stratified **70% / 15% / 15%** Train / Validation / Test split (`6,685 / 1,432 / 1,433` after removing 1 confirmed QA staging record) with all imputers, spatial densities, currency standardizers, encoders, and scalers fit **exclusively on training folds**.
+All benchmarks use a strictly leakage-free stratified **70% / 15% / 15%** Train / Validation / Test split (`6,685 / 1,432 / 1,433` rows after removing 1 confirmed QA staging record) with all imputers, spatial densities, currency standardizers, encoders, and scalers fit **exclusively on training folds**. Models are selected by **Validation RMSE (`val_rmse`)** rather than test-set performance.
 
-| Benchmark Track | Best Model | Test MSE | Test RMSE | Test MAE | Test $R^2$ | 5-Fold CV $R^2$ |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Track A: Full Dataset ($n=9,550$)** | **Two-Stage Hurdle (XGB)** / **XGBoost** | `0.0767–0.0769` | **`0.2770–0.2773`** | **`0.1823`** | **`0.9664`** | `0.9652 ± 0.0021` |
-| **Track B: Rated Quality Only ($n=7,403$, $>0$)** | **LightGBM** / **XGBoost** | `0.0987–0.1001` | **`0.3142–0.3163`** | **`0.2357`** | **`0.6711`** | `0.6625 ± 0.0300` |
-| **Track C: Cold-Start Pre-Launch (No `Votes`)** | **XGBoost** / **LightGBM** | `0.1267–0.1276` | **`0.3559–0.3572`** | **`0.2770`** | **`0.5778`** | — |
-| **Chain-Group Sensitivity (`Restaurant Name`)** | **XGBoost** (`2,094` unseen brands) | — | `0.3317` (all) / `0.3718` (rated) | — | `0.9487` (all) / `0.5693` (rated) | — |
+| Benchmark Track & Analytical Role | Validation-Selected Winner | Val RMSE | Test MSE | Test RMSE | Test MAE | Test $R^2$ | 5-Fold CV $R^2$ |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Track B — Primary Quality Benchmark** (`Aggregate rating > 0`, $n=7,403$) | **LightGBM** *(XGBoost: Val `0.3264`, Test `0.3152`, $R^2$ `0.6689`)* | `0.3262` | `0.0998` | `0.3160` | `0.2362` | **`0.6674`** | `0.6611 ± 0.0284` |
+| **Track C — Pre-Launch Cold-Start** (No `Votes`, $n=7,403$) | **XGBoost** | `0.3690` | `0.1259` | `0.3549` | `0.2755` | **`0.5804`** | — |
+| **Track A — Full-Dataset Benchmark** (Includes `0.0` Unrated, $n=9,550$) | **XGBoost** *(Hurdle: Val `0.2879`, Test `0.2763`, $R^2$ `0.9666`)* | `0.2865` | `0.0768` | `0.2772` | `0.1834` | **`0.9664`** | `0.9651 ± 0.0020` |
+| **Unseen-Brand Sensitivity** (`GroupShuffleSplit` by `Restaurant Name`) | **XGBoost** (`2,094` unseen brand outlets) | — | — | `0.3291` (all) / `0.3689` (rated) | — | `0.9495` (all) / `0.5760` (rated) | — |
 
-### Frameworks Covered
-- **scikit-learn (`1.9.1`)**: `DummyRegressor`, `LinearRegression`, `RidgeCV`, `DecisionTreeRegressor`, `RandomForestRegressor`, `HistGradientBoostingRegressor`, `TargetEncoder`, `OneHotEncoder`, `OrdinalEncoder`, `StandardScaler`, `BallTree`
-- **Gradient Boosted Trees**: `XGBoost (3.4.1)` & `LightGBM (4.7.0)` + custom `TwoStageHurdleRegressor`
-- **Deep Learning**: `PyTorch (2.15.0+cpu)` Residual Tabular MLP & `TensorFlow (2.22.0) / Keras (3.15.1)` Functional MLP
-- **Interpretability**: `SHAP (0.54.1)` (`TreeExplainer`), Permutation Importance, and Standardized Linear Coefficients
+### Interpreting the Three Tracks Correctly
+1. **Why Track B (`R² = 0.6674`) is the Primary Quality Benchmark**: Across all `9,551` raw rows, **100.0%** of the `2,148` unrated restaurants (`Aggregate rating == 0.0`) have `Votes <= 3`, while **100.0%** of the `7,403` rated restaurants (`1.8`–`4.9`) have `Votes >= 4` with zero exceptions. Much of Track A's `R² = 0.9664` reflects detecting that exact rating-status threshold; Track B isolates true quality prediction among rated venues.
+2. **Why Track C (`R² = 0.5804`) Matters for New Openings**: `Votes` accrues only *after* customer engagement and cannot be assumed for a newly opening restaurant. Track C evaluates cold-start predictive accuracy solely from geography, cuisines, currency-normalized pricing, and operational attributes.
+3. **Metric Scope**: Conventional Adjusted $R^2$ is computed strictly for linear models (`LinearRegression`, `RidgeCV`), while nonlinear models are compared using RMSE, MAE, $R^2$, 95% bootstrap confidence intervals, and 5-fold cross-validation.
 
 ---
 
-## 2. Critical Data & Engineering Discoveries
+## 2. Critical Engineering & Statistical Safeguards
 
-1. **Deterministic Target Leakage Excluded**: `Rating color` and `Rating text` partition `Aggregate rating` into 6 zero-overlap intervals (`White/Not rated = 0.0` up to `Dark Green/Excellent = 4.5–4.9`). Keeping them produces an invalid `R² = 0.9873`; excluding both is mandatory.
-2. **Exact Zero-Inflation Threshold (`Votes >= 4`)**: Across all `9,551` raw rows, `100.0%` of `0.0` ratings (`2,148` rows) have `Votes <= 3`, while `100.0%` of rated restaurants (`7,403` rows) have `Votes >= 4` with zero violations.
-3. **Sentinel & QA Anomalies Fixed**: Converted `499` sentinel `0.0` coordinates and `18` sentinel `0` costs to `NaN` with explicit missingness flags, imputed `9` missing `Cuisines` as `"Unknown"`, dropped constant `Switch to order menu` and surrogate `Restaurant ID`, and removed 1 QA dummy record (`Test Restaruants for Medio`, coordinates `(34.0, 35.0)`).
-4. **Simpson's Paradox Uncovered**: Online delivery and chain status appear positive on raw averages (`3.25` vs `2.47`) because unrated venues rarely offer delivery; among rated venues, non-delivery (`3.47` vs `3.38`) and independent restaurants (`3.49` vs `3.34`) score higher.
+- **Single Canonical Implementation**: All cleaning, feature engineering, model classes, evaluation, and inference live in [`src/`](src/). [Task1_Predict_Restaurant_Ratings.ipynb](Task1_Predict_Restaurant_Ratings.ipynb) imports directly from `src/` (cloning the repository automatically in Google Colab if needed) so notebook and CLI cannot drift.
+- **Deterministic Target Leakage Excluded**: `Rating color` and `Rating text` map cleanly onto six non-overlapping buckets of `Aggregate rating` (`R² = 0.9873` if leaked); both are excluded alongside constant `Switch to order menu`, surrogate `Restaurant ID`, and 1 QA staging record (`Test Restaruants for Medio`, coords `(34.0, 35.0)`).
+- **Composite Geography Keys**: All city- and locality-level statistics (`city_coord_meds_`, `city_log_cost_meds_`, `city_log_votes_mean_`, `OneHotEncoder`, and `TargetEncoder`) key on `(Country Code, City)` and `(Country Code, City, Locality)`, preventing collisions across 40 shared locality names.
+- **Currency-Independent Cost Fallback**: Missing costs are imputed strictly within `(Currency, Price range)` $\to$ `Currency`. Unseen currencies never fall back to raw cross-currency medians; instead, `cost_unavailable = 1.0`, standardized `log_cost` stays neutral (`0.0`), and `cost_z_within_currency` falls back to a currency-invariant `Price range` z-score lookup.
+- **Associational Interpretability**: SHAP (`TreeExplainer`) and permutation importance quantify how the model associates features (such as correlated engagement features `{Votes, log_votes, votes_rel_to_city}` and geographic encodings) with predicted ratings rather than implying causal effects.
 
 ---
 
@@ -38,44 +38,78 @@ All experiments use a strictly leakage-free stratified **70% / 15% / 15%** Train
 task-1/
 ├── Dataset .csv                               # Raw restaurant dataset (9,551 rows x 21 cols)
 ├── Machine Learning.pdf                       # Cognifyz Task List & Guidelines
-├── Task1_Predict_Restaurant_Ratings.ipynb     # Flagship self-contained Jupyter & Colab notebook
-├── PROJECT_SCHEDULE.md                        # WBS, timeline, risk register & submission checklist
-├── README.md                                  # Project documentation & reproduction guide
-├── requirements.txt                           # Exact pip-frozen environment dependencies
-├── environment.yml                            # Conda / Anaconda environment specification
+├── Task1_Predict_Restaurant_Ratings.ipynb     # Narrative EDA & evaluation notebook (imports src/)
+├── PROJECT_SCHEDULE.md                        # Synchronized WBS, timeline, risk register & checklist
+├── README.md                                  # Architecture, benchmark summary & usage guide
+├── requirements.txt                           # Portable direct dependencies (UTF-8)
+├── requirements-lock.txt                      # Compiled cross-reference dependency lockfile
+├── environment.yml                            # Conda / Anaconda specification
 ├── src/
 │   ├── __init__.py
-│   ├── preprocessing.py                       # Leakage-free cleaning & RestaurantFeatureEngineer
+│   ├── preprocessing.py                       # Cleaning & RestaurantFeatureEngineer (composite keys)
 │   ├── models.py                              # Sklearn, XGB, LGBM, PyTorch, Keras & Hurdle models
-│   └── train_evaluate.py                      # CLI training, CV, slice analysis & SHAP pipeline
-├── models/                                    # Saved joblib pipelines (best_full & best_rated)
-└── reports/                                   # CSV benchmark metrics, summary.json & figures/
+│   ├── train_evaluate.py                      # Portable-path CLI training, CV, slices & SHAP
+│   └── inference.py                           # Validated RestaurantRatingPipeline & load_pipeline()
+├── tests/
+│   ├── __init__.py
+│   └── test_pipeline.py                       # Automated pytest suite (11 verification tests)
+├── models/                                    # Saved RestaurantRatingPipeline artifacts (.joblib)
+└── reports/                                   # Evaluation CSVs, summary.json & figures/
 ```
 
 ---
 
-## 4. Quickstart (Jupyter, Anaconda & Google Colab)
+## 4. Quickstart: Installation, Training, Testing & Inference
 
-### Option A: Local Virtual Environment (`.venv`)
-```powershell
-# Activate the configured Python 3.12 virtual environment
-.\.venv\Scripts\Activate.ps1
-
-# Launch Jupyter Notebook or JupyterLab on the registered 'task1-ml' kernel
-jupyter notebook Task1_Predict_Restaurant_Ratings.ipynb
-
-# Or run the modular CLI pipeline end-to-end
-python -m src.train_evaluate
-```
-
-### Option B: Anaconda / Conda
+### 1. Portable Setup (`venv` or `conda`)
 ```bash
+# Option A: Virtual environment + portable requirements.txt
+python -m venv .venv
+# Windows: .venv\Scripts\activate | Linux/macOS: source .venv/bin/activate
+pip install -r requirements.txt
+
+# Option B: Conda / Anaconda
 conda env create -f environment.yml
 conda activate cognifyz-task1-restaurant-ratings
-jupyter notebook Task1_Predict_Restaurant_Ratings.ipynb
 ```
 
-### Option C: Google Colab
-1. Open [Google Colab](https://colab.research.google.com/) and upload `Task1_Predict_Restaurant_Ratings.ipynb`.
-2. Upload `Dataset .csv` to the Colab session (or run Cell 1 — it prompts an automatic upload dialog if `Dataset .csv` is not found).
-3. Select **Runtime -> Run all** (the notebook is 100% self-contained with zero external local-module imports).
+### 2. Run Automated Tests
+```bash
+pytest -v tests/test_pipeline.py
+```
+
+### 3. Reproduce Training & Evaluation (Portable Paths)
+```bash
+python -m src.train_evaluate --csv "Dataset .csv" --out-dir reports --model-dir models
+```
+
+### 4. Validated Inference Example
+```python
+import pandas as pd
+from src.inference import load_pipeline
+
+pipeline = load_pipeline("models/best_rated_pipeline.joblib")
+new_restaurants = pd.DataFrame([{
+    "Restaurant Name": "Bistro Meridian",
+    "Country Code": 1,
+    "City": "New Delhi",
+    "Locality": "Khan Market",
+    "Address": "14 Khan Market, New Delhi",
+    "Longitude": 77.227,
+    "Latitude": 28.600,
+    "Cuisines": "Continental, Italian",
+    "Average Cost for two": 1800,
+    "Currency": "Indian Rupees(Rs.)",
+    "Has Table booking": "Yes",
+    "Has Online delivery": "No",
+    "Is delivering now": "No",
+    "Price range": 3,
+    "Votes": 240,
+}])
+predictions = pipeline.predict(new_restaurants)
+print(predictions)
+```
+For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the CLI entrypoint directly via `python -m src.inference`.
+
+### 5. Google Colab
+Open [Task1_Predict_Restaurant_Ratings.ipynb](Task1_Predict_Restaurant_Ratings.ipynb) in Google Colab and run **Runtime -> Run all**. Cell 1 clones this repository automatically and installs `requirements.txt` so the notebook executes the exact canonical `src/` pipeline.

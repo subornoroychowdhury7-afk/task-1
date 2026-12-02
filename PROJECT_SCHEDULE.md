@@ -2,24 +2,22 @@
 
 **Program:** Cognifyz Technologies Machine Learning Internship Program  
 **Project:** Task 1 — Predict Restaurant Ratings  
-**Target Variable:** `Aggregate rating` (continuous `0.0` to `4.9`)  
+**Target Variable:** `Aggregate rating` (`0.0` to `4.9`)  
 **Dataset:** `Dataset .csv` (`9,551` raw rows, `21` columns)  
-**Target Completion Standard:** Production-grade, leakage-free, reproducible multi-framework ML pipeline (`scikit-learn`, `XGBoost`, `LightGBM`, `TensorFlow/Keras`, `PyTorch`) packaged for both **Jupyter Notebook** and **Google Colab**.
+**Engineering Standard:** Modular, leakage-free, unit-tested Python package (`src/`) paired with a synchronized Jupyter/Colab report notebook (`Task1_Predict_Restaurant_Ratings.ipynb`).
 
 ---
 
 ## 1. Work Breakdown Structure (WBS) & Timeline
 
-| Phase | Milestone | Key Deliverables & Technical Gates | Planned Duration | Status |
+| Phase | Milestone | Key Deliverables & Technical Gates | Planned Effort | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **Phase 1: Environment & Governance** | Tooling, dependencies & reproducibility | • Create isolated Python 3.12 `.venv` & register Jupyter kernel (`task1-ml`)<br>• Install `scikit-learn`, `xgboost`, `lightgbm`, `tensorflow`/`keras`, `torch`, `shap`, `pandas`, `seaborn`, `jupyter`<br>• Export `requirements.txt` & `environment.yml` (Anaconda compatible)<br>• Verify Google Colab & local Jupyter path resolution | Day 1 (0.5 day) | **In Progress** |
-| **Phase 2: Deep Data Audit & EDA** | Schema, anomalies, leakage & EDA visuals | • Audit encoding (`UTF-8-SIG` BOM + upstream `\ufffd` artifact), duplicates, & data types<br>• Flag & handle sentinel missing values (`Longitude/Latitude == 0.0` on 499 rows, `Average Cost for two == 0` on 18 rows, explicit `NaN` in `Cuisines` on 9 rows)<br>• Detect & remove QA dummy record (`Test Restaruants for Medio`, `34.0, 35.0`)<br>• Prove deterministic target leakage (`Rating color`, `Rating text`) & exclude from features<br>• Discover bimodal regime rule (`Votes <= 3` $\iff$ `Aggregate rating == 0.0`) & Simpson's Paradox in delivery/chain flags | Day 1 (1.0 day) | **Completed** |
-| **Phase 3: Preprocessing & Feature Engineering** | Leakage-free split & feature pipeline | • Stratified 70% / 15% / 15% Train / Validation / Test split **before** fitting any transformers<br>• Hierarchical train-only geospatial imputation (`City` $\to$ `Country` $\to$ global median) + `has_valid_coords`<br>• Currency-normalized log cost (`log1p(cost)` z-scored within `Currency` on train fold)<br>• `log1p(Votes)`, cuisine count, top-K multi-hot cuisines, & regularized out-of-fold / train-fit target encoding for `City`, `Locality`, `Country Code`<br>• `OrdinalEncoder` for `Price range`, `OneHotEncoder` for nominal flags, `StandardScaler` for numeric features | Day 2 (1.0 day) | **In Progress** |
-| **Phase 4: Multi-Framework Modeling & Tuning** | Train & compare 8+ regression models | • **Track A (Full Dataset, $n = 9,550$)** & **Track B (Rated Only, $n = 7,403$)** + **Cold-Start Ablation** (without `Votes`) + **Chain-Group Sensitivity Check** (`GroupShuffleSplit` by `Restaurant Name`)<br>• Baselines: Mean Baseline, Linear Regression, RidgeCV<br>• Tree / Ensemble Models (`scikit-learn`, `XGBoost`, `LightGBM`): Decision Tree, Random Forest, HistGradientBoosting, XGBoost, LightGBM<br>• Deep Learning: TensorFlow/Keras MLP & PyTorch Tabular Residual MLP with EarlyStopping | Day 2–3 (1.5 days) | **Pending** |
-| **Phase 5: Evaluation, Error Analysis & Interpretability** | Quantitative & qualitative verification | • Hold-out Test MSE, RMSE, MAE, $R^2$, Adjusted $R^2$ + 5-fold CV + 95% Bootstrap CIs<br>• Actual vs. Predicted & Residual diagnostics on Train, Validation, and Test<br>• Slice-based error analysis (Rated vs. Unrated, Country, Price Range)<br>• Feature importance: Linear coefficients, Tree MDI, Permutation Importance, & SHAP summary/dependence plots | Day 3–4 (1.0 day) | **Pending** |
-| **Phase 6: Packaging, Documentation & Submission** | Polished notebook, artifacts & video prep | • Execute end-to-end `Task1_Predict_Restaurant_Ratings.ipynb` cleanly with embedded outputs<br>• Save serialized models & metrics (`models/`, `reports/`)<br>• Write `README.md` with Google Colab / Jupyter / Conda setup instructions<br>• Prepare LinkedIn demo walkthrough points (`#cognifyz #cognifyzTech #cognifyzTechnologies`) | Day 4 (0.5 day) | **Pending** |
-
-**Total Estimated Effort:** 4–5 working days (including buffer for hyperparameter refinement, SHAP computation, and end-to-end notebook verification).
+| **Phase 1: Environment & Portable Packaging** | Reproducible tooling | • Isolated Python 3.12 `.venv` & Jupyter kernel (`task1-ml`)<br>• Portable direct dependencies in `requirements.txt` + `requirements-lock.txt` + `environment.yml` (Conda)<br>• Google Colab repository bootstrap without duplicating source code | 0.5 Day | **Completed** |
+| **Phase 2: Deep Data Audit & EDA** | Schema, anomalies, leakage & EDA visuals | • Audited encoding (`UTF-8-SIG` BOM), duplicates, & zero-variance `Switch to order menu`<br>• Handled sentinel zeros (`499` coords, `18` cost) & `9` missing `Cuisines` rows without data loss<br>• Removed 1 QA staging record (`Test Restaruants for Medio`, `34.0, 35.0`)<br>• Proved deterministic target leakage (`Rating color`, `Rating text`) & `Votes <= 3` zero-rating threshold (`0` exceptions) + Simpson's Paradox | 1.0 Day | **Completed** |
+| **Phase 3: Canonical Preprocessing (`src/preprocessing.py`)** | Leakage-free split & feature pipeline | • Stratified 70% / 15% / 15% Train / Validation / Test split before fitting any transformers<br>• Composite `(Country Code, City)` and `(Country Code, City, Locality)` grouping keys<br>• Currency-independent `Price range` z-score fallback + `cost_unavailable` flag for unseen currencies<br>• BallTree 2 km spatial density, `log1p(Votes)`, top-35 multi-hot cuisines, 5-fold cross-fitted `TargetEncoder`, `OrdinalEncoder`, `OneHotEncoder`, `StandardScaler` | 1.0 Day | **Completed** |
+| **Phase 4: Multi-Framework Modeling (`src/models.py`, `src/train_evaluate.py`)** | Train & evaluate 10+ models across 3 tracks | • **Track B (Primary Quality Benchmark, $n=7,403$)**, **Track C (Pre-Launch Cold-Start without `Votes`)**, **Track A (Full Dataset, $n=9,550$)**<br>• `scikit-learn` baselines/trees, `XGBoost`, `LightGBM`, `PyTorch` Residual MLP, `TensorFlow/Keras` MLP, & `Two-Stage Hurdle (XGB)`<br>• Validation-RMSE (`val_rmse`) model selection + linear-only Adjusted $R^2$ | 1.5 Days | **Completed** |
+| **Phase 5: Validation, Automated Tests & Inference** | `tests/test_pipeline.py` & `src/inference.py` | • `pytest` suite covering schema, missing values, QA removal, leakage protection, train/test isolation, `Country+City` grouping, currency fallback, reproducibility, serialization & inference validation<br>• Validated `load_pipeline()` / `predict()` inference wrapper with serialized `.joblib` models<br>• 5-fold CV, brand `GroupShuffleSplit`, slice diagnostics, Permutation Importance & associational SHAP analysis | 1.0 Day | **Completed** |
+| **Phase 6: Documentation & Submission Packaging** | Synchronized docs & GitHub delivery | • Notebook refactored to import canonically from `src/` and re-executed cleanly<br>• Synchronized `README.md` & `PROJECT_SCHEDULE.md`<br>• Clean environment installation & fresh inference verified; pushed to GitHub | 0.5 Day | **Completed** |
 
 ---
 
@@ -27,17 +25,21 @@
 
 | Risk Identified | Impact | Mitigation Applied |
 | :--- | :--- | :--- |
-| **Target Leakage via `Rating color` / `Rating text`** | Artificially inflates $R^2 \approx 0.985$, model fails in real inference | Proven deterministically (`0` overlap across intervals) and strictly excluded from predictors |
-| **Surrogate ID Leakage (`Restaurant ID`)** | Model memorizes ingestion timestamps/regions instead of culinary/venue quality | Excluded from model features; documented correlation reversal (`-0.326` overall vs. `+0.193` rated) |
-| **Zero-Inflated Bimodal Target (`Votes <= 3` $\implies$ `0.0`)** | Single-metric full-dataset $R^2$ hides true quality prediction error on rated restaurants | Dual-track evaluation: Full Dataset + Rated-Only Quality Track + Rated-slice metrics on full test set |
-| **Null-Island Coordinates (`0.0, 0.0`) & Multi-Currency Cost** | Corrupts spatial distances and mixes IDR ($10^5$) with USD ($10^1$) | Sentinel `0` replacement with `NaN`, missingness indicators, train-only hierarchical imputation, and currency-normalized log cost |
-| **Chain Restaurant Overlap Across Splits** | Same chain in train & test could slightly overstate generalization | Additional `GroupShuffleSplit` check grouped by `Restaurant Name` to verify generalization to unseen brands |
+| **Target Leakage via `Rating color` / `Rating text`** | Artificially inflates $R^2$ to `0.9873`; model fails in real inference | Proven deterministically (`0` overlap across intervals) and excluded; enforced by automated leakage unit test |
+| **Surrogate ID Leakage (`Restaurant ID`)** | Model memorizes ingestion IDs instead of restaurant attributes | Excluded from predictors and guarded by automated test |
+| **Zero-Inflated Bimodal Target (`Votes <= 3` $\iff$ `0.0`)** | Full-dataset $R^2 \approx 0.966$ exaggerates true quality prediction accuracy | Track B (rated only) established as primary quality benchmark; Track C isolates pre-launch prediction without `Votes` |
+| **Cross-Country City/Locality Collisions & Currency Mixing** | Duplicate city/locality names (`40` localities across cities) or raw global cost fallback distort international inference | Consistent `(Country Code, City)` / `(Country Code, City, Locality)` composite keys + currency-independent `Price range` z-score fallback |
+| **Duplicate Pipeline Logic Across Notebook & CLI** | Divergent predictions if notebook and `src/` drift | Single canonical implementation in `src/`; notebook imports directly from `src/` |
 
 ---
 
-## 3. Cognifyz Submission Checklist
-- [x] Deep audit of `Dataset .csv` completed
-- [ ] Dedicated standalone file for Task 1 (`Task1_Predict_Restaurant_Ratings.ipynb` + modular `src/` scripts)
-- [ ] Verified in isolated Python virtual environment (`requirements.txt` + `environment.yml`) and Colab-compatible
-- [ ] All code cells executed cleanly with narrative Markdown analysis and inline visualizations
-- [ ] Ready for LinkedIn project demonstration video (`#cognifyz #cognifyzTech #cognifyzTechnologies`)
+## 3. Verification & Delivery Status
+- [x] Deep data audit, leakage exclusion, and sentinel handling completed
+- [x] Single canonical `src/` pipeline (`preprocessing`, `models`, `train_evaluate`, `inference`) implemented
+- [x] Automated `pytest` suite (`tests/test_pipeline.py`) passing
+- [x] Saved `.joblib` models and `reports/` verified in fresh Python subprocess
+- [x] Portable `requirements.txt`, `requirements-lock.txt`, and `environment.yml` verified
+- [x] Executed `Task1_Predict_Restaurant_Ratings.ipynb` synced with `src/` and documentation
+- [x] All deliverables pushed to GitHub (`https://github.com/subornoroychowdhury7-afk/task-1`)
+
+*Note: External Cognifyz internship submission actions (recording a personal LinkedIn demo video and submitting the external program form once released) remain with the intern.*

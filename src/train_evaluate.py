@@ -8,15 +8,16 @@ import time
 import warnings
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pandas as pd
+import joblib
 import shap
 from lightgbm import early_stopping as lgb_early_stopping, log_evaluation as lgb_log_evaluation
 from sklearn.inspection import permutation_importance
 from sklearn.linear_model import RidgeCV
 from sklearn.model_selection import GroupShuffleSplit, KFold, StratifiedKFold, train_test_split
 
+from src.inference import RestaurantRatingPipeline
 from src.models import (
     KerasTabularRegressor,
     PyTorchTabularRegressor,
@@ -34,6 +35,9 @@ from src.preprocessing import (
 
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+LINEAR_MODEL_NAMES = frozenset({"Linear Regression", "Ridge Regression (CV)"})
 
 
 def _fit_single_model(name: str, model, X_train, y_train, X_val, y_val):
@@ -67,7 +71,8 @@ def create_stratified_splits(
     df_clean: pd.DataFrame, random_state: int = 42
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Create shared 70/15/15 stratified Train/Validation/Test splits before any fitting."""
-    strata = make_stratified_bins(df_clean["Aggregate rating"])
+    n_bins = min(8, max(2, len(df_clean) // 40))
+    strata = make_stratified_bins(df_clean["Aggregate rating"], n_rated_bins=n_bins)
     idx_all = np.arange(len(df_clean))
     idx_train, idx_temp = train_test_split(
         idx_all, test_size=0.30, stratify=strata, random_state=random_state
@@ -95,7 +100,7 @@ def run_benchmark_on_splits(
     clip_max: float = 4.9,
     random_state: int = 42,
 ) -> dict:
-    """Fit preprocessing strictly on df_train, train all models, and evaluate with CIs & slices."""
+    """Fit preprocessing strictly on df_train, train all models, and select winner by val_rmse."""
     y_train = df_train["Aggregate rating"].to_numpy(dtype=float)
     y_val = df_val["Aggregate rating"].to_numpy(dtype=float)
     y_test = df_test["Aggregate rating"].to_numpy(dtype=float)
@@ -124,9 +129,10 @@ def run_benchmark_on_splits(
         pred_val, _ = _predict_clipped(fitted, X_val, clip_min, clip_max)
         pred_test, pred_ms = _predict_clipped(fitted, X_test, clip_min, clip_max)
 
-        m_train = compute_regression_metrics(y_train, pred_train, n_features)
-        m_val = compute_regression_metrics(y_val, pred_val, n_features)
-        m_test = compute_regression_metrics(y_test, pred_test, n_features)
+        is_linear = name in LINEAR_MODEL_NAMES
+        m_train = compute_regression_metrics(y_train, pred_train, n_features, include_adj_r2=is_linear)
+        m_val = compute_regression_metrics(y_val, pred_val, n_features, include_adj_r2=is_linear)
+        m_test = compute_regression_metrics(y_test, pred_test, n_features, include_adj_r2=is_linear)
         cis = bootstrap_metric_ci(y_test, pred_test, n_boot=1000, seed=random_state)
 
         row = {
@@ -143,7 +149,7 @@ def run_benchmark_on_splits(
             "test_mae": m_test["mae"],
             "test_medae": m_test["medae"],
             "test_r2": m_test["r2"],
-            "test_adj_r2": m_test["adj_r2"],
+            "test_adj_r2_linear_only": m_test["adj_r2"],
             "rmse_ci95_low": cis["rmse_ci95"][0],
             "rmse_ci95_high": cis["rmse_ci95"][1],
             "mae_ci95_low": cis["mae_ci95"][0],
@@ -270,20 +276,22 @@ def run_chain_group_sensitivity(df_clean: pd.DataFrame, random_state: int = 42) 
     }
 
 
-def run_diagnostic_ablations(track_a: dict, random_state: int = 42) -> dict[str, dict[str, float]]:
+def run_diagnostic_ablations(track_a: dict) -> dict[str, dict[str, float]]:
     """Quantify (1) Target Leakage trap from Rating color/text, and (2) Votes>=4 threshold effect on Ridge."""
     X_tr, y_tr = track_a["X_train"], track_a["y_train"]
     X_te, y_te = track_a["X_test"], track_a["y_test"]
     df_tr, df_te = track_a["df_train"], track_a["df_test"]
 
-    # 1. Target Leakage Demonstration (naive Ridge including Rating color/text)
     leak_tr = pd.get_dummies(df_tr[["Rating color", "Rating text"]], drop_first=False).astype(float)
-    leak_te = pd.get_dummies(df_te[["Rating color", "Rating text"]], drop_first=False).reindex(columns=leak_tr.columns, fill_value=0.0).astype(float)
+    leak_te = (
+        pd.get_dummies(df_te[["Rating color", "Rating text"]], drop_first=False)
+        .reindex(columns=leak_tr.columns, fill_value=0.0)
+        .astype(float)
+    )
     ridge_leak = RidgeCV(alphas=np.logspace(-2, 3, 15)).fit(pd.concat([X_tr, leak_tr], axis=1), y_tr)
     pred_leak = np.clip(ridge_leak.predict(pd.concat([X_te, leak_te], axis=1)), 0.0, 4.9)
     m_leak = compute_regression_metrics(y_te, pred_leak)
 
-    # 2. Ridge with piecewise Votes>=4 threshold indicator
     X_tr_pw = X_tr.copy()
     X_te_pw = X_te.copy()
     X_tr_pw["has_min_4_votes"] = (df_tr["Votes"].to_numpy() >= 4).astype(float)
@@ -355,10 +363,10 @@ def compute_shap_summary(model, X_test: pd.DataFrame) -> pd.DataFrame:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train & evaluate restaurant rating models.")
-    parser.add_argument("--csv", default=r"c:\Users\Suborno\task-1\Dataset .csv")
-    parser.add_argument("--out-dir", default=r"c:\Users\Suborno\task-1\reports")
-    parser.add_argument("--model-dir", default=r"c:\Users\Suborno\task-1\models")
-    parser.add_argument("--skip-keras", action="store_true")
+    parser.add_argument("--csv", type=Path, default=PROJECT_ROOT / "Dataset .csv", help="Path to Dataset .csv")
+    parser.add_argument("--out-dir", type=Path, default=PROJECT_ROOT / "reports", help="Directory for evaluation CSVs")
+    parser.add_argument("--model-dir", type=Path, default=PROJECT_ROOT / "models", help="Directory for saved pipelines")
+    parser.add_argument("--skip-keras", action="store_true", help="Skip TensorFlow/Keras MLP training")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -376,55 +384,55 @@ def main() -> None:
     df_val_b = df_val_a[df_val_a["Aggregate rating"] > 0].reset_index(drop=True)
     df_test_b = df_test_a[df_test_a["Aggregate rating"] > 0].reset_index(drop=True)
 
-    # Track A: Full Dataset (n = 9,550)
-    track_a = run_benchmark_on_splits(
-        df_train_a, df_val_a, df_test_a,
-        track_name="Full Dataset (n=9,550)",
-        include_votes=True,
-        include_keras=not args.skip_keras,
-        include_hurdle=True,
-        clip_min=0.0,
-        clip_max=4.9,
-    )
-    print("\n=== TRACK A: FULL DATASET TEST METRICS ===")
-    cols_show = ["model", "val_rmse", "test_mse", "test_rmse", "test_mae", "test_r2", "rated_slice_rmse", "rated_slice_r2"]
-    print(track_a["results_df"][cols_show].round(4).to_string(index=False))
-
-    # Track B: Rated-Only Quality Benchmark (exact same 1,111 test restaurants!)
+    # Track B (PRIMARY quality benchmark: Rated Restaurants Only, n = 7,403)
     track_b = run_benchmark_on_splits(
         df_train_b, df_val_b, df_test_b,
-        track_name="Rated Restaurants Only (n=7,403)",
+        track_name="Track B: Rated Restaurants Only (n=7,403)",
         include_votes=True,
         include_keras=not args.skip_keras,
         include_hurdle=False,
         clip_min=1.8,
         clip_max=4.9,
     )
-    print("\n=== TRACK B: RATED-ONLY TEST METRICS (SAME 1,111 TEST RESTAURANTS) ===")
-    cols_b = ["model", "val_rmse", "test_mse", "test_rmse", "test_mae", "test_r2", "test_adj_r2"]
+    print("\n=== TRACK B (PRIMARY QUALITY BENCHMARK): RATED-ONLY METRICS ===")
+    cols_b = ["model", "val_rmse", "test_mse", "test_rmse", "test_mae", "test_r2", "test_adj_r2_linear_only"]
     print(track_b["results_df"][cols_b].round(4).to_string(index=False))
 
-    # Track C: Cold-Start Pre-Launch Ablation (same 1,111 rated test restaurants, NO Votes)
+    # Track C (PRE-LAUNCH COLD-START BENCHMARK: Rated Restaurants Only, NO Votes)
     track_c = run_benchmark_on_splits(
         df_train_b, df_val_b, df_test_b,
-        track_name="Cold-Start Pre-Launch (No Votes, n=7,403)",
+        track_name="Track C: Cold-Start Pre-Launch (No Votes, n=7,403)",
         include_votes=False,
         include_keras=not args.skip_keras,
         include_hurdle=False,
         clip_min=1.8,
         clip_max=4.9,
     )
-    print("\n=== TRACK C: COLD-START (NO VOTES) TEST METRICS ===")
+    print("\n=== TRACK C (PRE-LAUNCH BENCHMARK): COLD-START (NO VOTES) METRICS ===")
     print(track_c["results_df"][cols_b].round(4).to_string(index=False))
 
-    # 5-fold CV on Track A & Track B
+    # Track A (FULL-DATASET BENCHMARK: Includes Unrated Regime, n = 9,550)
+    track_a = run_benchmark_on_splits(
+        df_train_a, df_val_a, df_test_a,
+        track_name="Track A: Full Dataset (n=9,550)",
+        include_votes=True,
+        include_keras=not args.skip_keras,
+        include_hurdle=True,
+        clip_min=0.0,
+        clip_max=4.9,
+    )
+    print("\n=== TRACK A (FULL-DATASET BENCHMARK): ALL RESTAURANTS METRICS ===")
+    cols_a = ["model", "val_rmse", "test_mse", "test_rmse", "test_mae", "test_r2", "rated_slice_rmse", "rated_slice_r2"]
+    print(track_a["results_df"][cols_a].round(4).to_string(index=False))
+
+    # 5-fold CV on Track B & Track A
     rated_df = clean_df[clean_df["Aggregate rating"] > 0].reset_index(drop=True)
-    cv_a = run_5fold_cv_top_models(clean_df, include_votes=True)
     cv_b = run_5fold_cv_top_models(rated_df, include_votes=True)
-    print("\n=== 5-FOLD CV (FULL DATASET) ===")
-    print(cv_a.round(4).to_string(index=False))
+    cv_a = run_5fold_cv_top_models(clean_df, include_votes=True)
     print("\n=== 5-FOLD CV (RATED ONLY) ===")
     print(cv_b.round(4).to_string(index=False))
+    print("\n=== 5-FOLD CV (FULL DATASET) ===")
+    print(cv_a.round(4).to_string(index=False))
 
     # Chain Group Sensitivity Check & Diagnostic Ablations
     grp_metrics = run_chain_group_sensitivity(clean_df)
@@ -432,14 +440,18 @@ def main() -> None:
     print("\n=== GROUP SHUFFLE SPLIT BY RESTAURANT NAME ===", grp_metrics)
     print("=== DIAGNOSTIC ABLATIONS ===", ablations)
 
-    # Slice Error Analysis & Interpretability
-    best_a_name = track_a["results_df"].iloc[0]["model"]
+    # Validation-selected winners (results_df is sorted ascending by val_rmse)
+    best_a_name = str(track_a["results_df"].iloc[0]["model"])
     best_a_model = track_a["models"][best_a_name]
     best_a_pred = track_a["predictions"][best_a_name]["test"]
     slice_df = compute_slice_analysis(track_a["df_test"], track_a["y_test"], best_a_pred)
 
-    best_b_name = track_b["results_df"].iloc[0]["model"]
+    best_b_name = str(track_b["results_df"].iloc[0]["model"])
     best_b_model = track_b["models"][best_b_name]
+
+    best_c_name = str(track_c["results_df"].iloc[0]["model"])
+    best_c_model = track_c["models"][best_c_name]
+
     perm_b = permutation_importance(
         best_b_model, track_b["X_test"], track_b["y_test"],
         n_repeats=15, random_state=42, scoring="neg_root_mean_squared_error",
@@ -452,10 +464,10 @@ def main() -> None:
 
     xgb_b = track_b["models"]["XGBoost"]
     shap_b_df = compute_shap_summary(xgb_b, track_b["X_test"]).head(25)
-    print(f"\n=== TOP 20 SHAP QUALITY DRIVERS (Track B XGBoost) ===")
+    print("\n=== TOP 20 SHAP FEATURE ASSOCIATIONS (Track B XGBoost) ===")
     print(shap_b_df.head(20).round(4).to_string(index=False))
 
-    # Save reports and artifacts
+    # Save reports and validated RestaurantRatingPipeline artifacts
     track_a["results_df"].to_csv(out_dir / "track_a_full_metrics.csv", index=False)
     track_b["results_df"].to_csv(out_dir / "track_b_rated_metrics.csv", index=False)
     track_c["results_df"].to_csv(out_dir / "track_c_coldstart_metrics.csv", index=False)
@@ -465,13 +477,44 @@ def main() -> None:
     perm_b_df.to_csv(out_dir / "permutation_importance_rated.csv", index=False)
     shap_b_df.to_csv(out_dir / "shap_importance_rated.csv", index=False)
 
-    joblib.dump({"feature_engineer": track_a["fe"], "model": best_a_model, "model_name": best_a_name}, model_dir / "best_full_pipeline.joblib")
-    joblib.dump({"feature_engineer": track_b["fe"], "model": best_b_model, "model_name": best_b_name}, model_dir / "best_rated_pipeline.joblib")
+    full_pipe = RestaurantRatingPipeline(
+        feature_engineer=track_a["fe"],
+        model=best_a_model,
+        model_name=best_a_name,
+        clip_min=0.0,
+        clip_max=4.9,
+        track="track_a_full",
+        metadata={"selection_criterion": "val_rmse", "val_rmse": float(track_a["results_df"].iloc[0]["val_rmse"])},
+    )
+    rated_pipe = RestaurantRatingPipeline(
+        feature_engineer=track_b["fe"],
+        model=best_b_model,
+        model_name=best_b_name,
+        clip_min=1.8,
+        clip_max=4.9,
+        track="track_b_rated",
+        metadata={"selection_criterion": "val_rmse", "val_rmse": float(track_b["results_df"].iloc[0]["val_rmse"])},
+    )
+    coldstart_pipe = RestaurantRatingPipeline(
+        feature_engineer=track_c["fe"],
+        model=best_c_model,
+        model_name=best_c_name,
+        clip_min=1.8,
+        clip_max=4.9,
+        track="track_c_coldstart",
+        metadata={"selection_criterion": "val_rmse", "val_rmse": float(track_c["results_df"].iloc[0]["val_rmse"])},
+    )
+
+    joblib.dump(full_pipe, model_dir / "best_full_pipeline.joblib")
+    joblib.dump(rated_pipe, model_dir / "best_rated_pipeline.joblib")
+    joblib.dump(coldstart_pipe, model_dir / "best_coldstart_pipeline.joblib")
 
     summary_payload = {
         "audit": audit.__dict__,
+        "model_selection_criterion": "val_rmse",
         "best_full_model": best_a_name,
         "best_rated_model": best_b_name,
+        "best_coldstart_model": best_c_name,
         "group_sensitivity": grp_metrics,
         "ablations": ablations,
     }

@@ -7,23 +7,25 @@
     "zero_cost_rows": 18,
     "missing_cuisine_rows": 9
   },
-  "best_full_model": "Two-Stage Hurdle (XGB)",
+  "model_selection_criterion": "val_rmse",
+  "best_full_model": "XGBoost",
   "best_rated_model": "LightGBM",
+  "best_coldstart_model": "XGBoost",
   "group_sensitivity": {
     "group_test_rows": 2094,
-    "group_all_rmse": 0.33167361231691656,
-    "group_all_r2": 0.9487193531767973,
-    "group_rated_rmse": 0.3717775962701093,
-    "group_rated_r2": 0.5692894076603283
+    "group_all_rmse": 0.32908023853540386,
+    "group_all_r2": 0.9495181502624002,
+    "group_rated_rmse": 0.3688833057407973,
+    "group_rated_r2": 0.5759694723054398
   },
   "ablations": {
     "naive_with_target_leakage": {
-      "rmse": 0.1702768792129462,
-      "r2": 0.9873213749400905
+      "rmse": 0.1702697795725644,
+      "r2": 0.9873224321805372
     },
     "ridge_with_votes_threshold_basis": {
-      "rmse": 0.3121750927447144,
-      "r2": 0.9573855101510804
+      "rmse": 0.31213015329039945,
+      "r2": 0.9573977784845974
     }
   }
 }

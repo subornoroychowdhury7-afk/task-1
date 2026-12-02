@@ -22,9 +22,12 @@ from xgboost import XGBRegressor
 
 
 def compute_regression_metrics(
-    y_true: np.ndarray, y_pred: np.ndarray, n_features: int | None = None
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    n_features: int | None = None,
+    include_adj_r2: bool = False,
 ) -> dict[str, float]:
-    """Compute comprehensive regression metrics: MSE, RMSE, MAE, MedAE, R2, and Adjusted R2."""
+    """Compute regression metrics: MSE, RMSE, MAE, MedAE, R2, and Adjusted R2 (linear models only)."""
     y_true = np.asarray(y_true, dtype=float)
     y_pred = np.asarray(y_pred, dtype=float)
     mse = float(mean_squared_error(y_true, y_pred))
@@ -34,7 +37,7 @@ def compute_regression_metrics(
     r2 = float(r2_score(y_true, y_pred))
 
     n = len(y_true)
-    if n_features is not None and n > n_features + 1:
+    if include_adj_r2 and n_features is not None and n > n_features + 1:
         adj_r2 = 1.0 - (1.0 - r2) * (n - 1) / (n - n_features - 1)
     else:
         adj_r2 = float("nan")
@@ -372,8 +375,8 @@ class TwoStageHurdleRegressor(BaseEstimator, RegressorMixin):
             y_val_arr = np.asarray(y_val, dtype=float)
             val_rated = y_val_arr > 0
             if isinstance(X_val, pd.DataFrame):
-                X_tr_r = X.loc[rated_mask] if isinstance(X, pd.DataFrame) else X[rated_mask]
-                X_va_r = X_val.loc[val_rated]
+                X_tr_r = X.iloc[rated_mask] if isinstance(X, pd.DataFrame) else X[rated_mask]
+                X_va_r = X_val.iloc[val_rated]
             else:
                 X_tr_r = X[rated_mask]
                 X_va_r = X_val[val_rated]
@@ -384,7 +387,7 @@ class TwoStageHurdleRegressor(BaseEstimator, RegressorMixin):
                 verbose=False,
             )
         else:
-            X_tr_r = X.loc[rated_mask] if isinstance(X, pd.DataFrame) else X[rated_mask]
+            X_tr_r = X.iloc[rated_mask] if isinstance(X, pd.DataFrame) else X[rated_mask]
             self.reg_.fit(X_tr_r, y_arr[rated_mask])
 
         return self
