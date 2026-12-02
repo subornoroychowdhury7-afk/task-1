@@ -5,6 +5,7 @@ reproducibility, model serialization, and inference validation."""
 from __future__ import annotations
 
 from pathlib import Path
+import warnings
 
 import joblib
 import numpy as np
@@ -12,8 +13,24 @@ import pandas as pd
 import pytest
 from sklearn.linear_model import Ridge
 
-from src.inference import RestaurantRatingPipeline, load_pipeline, validate_inference_dataframe
-from src.models import compute_regression_metrics
+from src.inference import (
+    ARTIFACT_SCHEMA_VERSION,
+    FEATURE_SCHEMA_VERSION,
+    RestaurantRatingPipeline,
+    collect_environment_metadata,
+    load_pipeline,
+    validate_inference_dataframe,
+)
+from src.models import (
+    HAS_TENSORFLOW,
+    HAS_TORCH,
+    KerasTabularRegressor,
+    PyTorchTabularRegressor,
+    bootstrap_metric_ci,
+    build_model_zoo,
+    compute_regression_metrics,
+    get_available_frameworks,
+)
 from src.preprocessing import (
     EXPECTED_RAW_COLUMNS,
     LEAKAGE_COLUMNS,
@@ -21,7 +38,11 @@ from src.preprocessing import (
     clean_raw_dataset,
     load_raw_dataset,
 )
-from src.train_evaluate import create_stratified_splits
+from src.train_evaluate import (
+    create_stratified_splits,
+    run_chain_group_sensitivity,
+    run_group_cv_by_brand,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATASET_PATH = PROJECT_ROOT / "Dataset .csv"
@@ -317,3 +338,232 @@ def test_saved_production_artifacts_exist_and_predict():
     assert np.all(np.isfinite(p_cold)) and np.all((p_cold >= 1.8) & (p_cold <= 4.9))
     # Unrated spot (Votes=1) should be predicted near 0.0 by full hurdle model
     assert p_full[1] < 0.5
+
+    # Verify deployment retraining & compatibility metadata
+    full_pipe = load_pipeline(full_path)
+    assert full_pipe.compatibility_report()["compatible"] is True
+    assert full_pipe.metadata.get("fitted_on") == "train+val"
+    assert full_pipe.metadata.get("artifact_schema_version") == ARTIFACT_SCHEMA_VERSION
+    assert full_pipe.metadata.get("environment", {}).get("packages")
+
+
+def test_optional_ml_frameworks_graceful_fallback(monkeypatch):
+    import src.models as models_mod
+
+    avail = get_available_frameworks()
+    assert avail["scikit-learn"] is True
+
+    # Core zoo without optional packages must always build cleanly
+    core_zoo = build_model_zoo(
+        include_xgb=False,
+        include_lgbm=False,
+        include_torch=False,
+        include_keras=False,
+        include_hurdle=False,
+    )
+    assert "Ridge Regression (CV)" in core_zoo
+    assert "HistGradientBoosting" in core_zoo
+    assert "PyTorch Residual MLP" not in core_zoo
+
+    # Explicitly requesting an unavailable framework must fail with a clear ImportError
+    monkeypatch.setattr(models_mod, "HAS_TORCH", False)
+    with pytest.raises(ImportError, match="torch"):
+        build_model_zoo(include_xgb=False, include_lgbm=False, include_torch=True, include_keras=False, include_hurdle=False)
+    with pytest.raises(ImportError, match="PyTorch"):
+        PyTorchTabularRegressor().fit(np.zeros((10, 3)), np.zeros(10))
+
+
+def test_group_bootstrap_confidence_intervals():
+    rng = np.random.default_rng(7)
+    groups = np.repeat([f"Brand_{i}" for i in range(15)], 6)
+    y_true = rng.uniform(2.5, 4.5, size=len(groups))
+    y_pred = y_true + rng.normal(0, 0.25, size=len(groups))
+
+    row_cis = bootstrap_metric_ci(y_true, y_pred, n_boot=200, seed=42)
+    grp_cis = bootstrap_metric_ci(y_true, y_pred, n_boot=200, seed=42, groups=groups)
+
+    for cis in (row_cis, grp_cis):
+        assert cis["rmse_ci95"][0] < cis["rmse_ci95"][1]
+        assert cis["mae_ci95"][0] < cis["mae_ci95"][1]
+        assert cis["r2_ci95"][0] < cis["r2_ci95"][1]
+
+
+def test_pytorch_reproducibility_with_deterministic_dataloader():
+    if not HAS_TORCH:
+        pytest.skip("PyTorch not installed in lightweight CI environment.")
+    rng = np.random.default_rng(123)
+    X_tr = rng.normal(size=(60, 8)).astype(np.float32)
+    y_tr = (2.5 + 0.5 * X_tr[:, 0] - 0.3 * X_tr[:, 1]).astype(np.float32)
+    X_val = rng.normal(size=(20, 8)).astype(np.float32)
+    y_val = (2.5 + 0.5 * X_val[:, 0] - 0.3 * X_val[:, 1]).astype(np.float32)
+
+    m1 = PyTorchTabularRegressor(hidden_dim=32, max_epochs=8, patience=5, random_state=42).fit(
+        X_tr, y_tr, eval_set=(X_val, y_val)
+    )
+    m2 = PyTorchTabularRegressor(hidden_dim=32, max_epochs=8, patience=5, random_state=42).fit(
+        X_tr, y_tr, eval_set=(X_val, y_val)
+    )
+    assert m1.reproducibility_info_["dataloader_generator_seeded"] is True
+    assert np.allclose(m1.predict(X_val), m2.predict(X_val), atol=1e-6)
+
+
+def test_keras_reproducibility_if_installed(tmp_path: Path, monkeypatch):
+    if not HAS_TENSORFLOW:
+        pytest.skip("TensorFlow/Keras not installed.")
+    monkeypatch.setenv("KERAS_HOME", str(tmp_path / "keras_home"))
+    rng = np.random.default_rng(99)
+    X_tr = rng.normal(size=(50, 6)).astype(np.float32)
+    y_tr = (3.0 + 0.4 * X_tr[:, 0]).astype(np.float32)
+    X_val = rng.normal(size=(15, 6)).astype(np.float32)
+    y_val = (3.0 + 0.4 * X_val[:, 0]).astype(np.float32)
+
+    k1 = KerasTabularRegressor(hidden_units=(16, 8), max_epochs=5, patience=4, random_state=42).fit(
+        X_tr, y_tr, eval_set=(X_val, y_val)
+    )
+    k2 = KerasTabularRegressor(hidden_units=(16, 8), max_epochs=5, patience=4, random_state=42).fit(
+        X_tr, y_tr, eval_set=(X_val, y_val)
+    )
+    assert k1.reproducibility_info_["keras_random_seed_set"] is True
+    assert np.allclose(k1.predict(X_val), k2.predict(X_val), atol=1e-5)
+
+
+def test_inference_strict_validation_and_unfamiliar_warnings(tmp_path: Path):
+    df = _make_synthetic_df(35)
+    clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
+    fe = RestaurantFeatureEngineer(top_k_cuisines=5, ohe_min_frequency=2, include_votes=True)
+    X_tr = fe.fit_transform(clean_df, clean_df["Aggregate rating"])
+    mdl = Ridge(alpha=1.0).fit(X_tr, clean_df["Aggregate rating"])
+    pipe = RestaurantRatingPipeline(
+        feature_engineer=fe,
+        model=mdl,
+        model_name="Ridge",
+        metadata={
+            "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "environment": collect_environment_metadata(mdl),
+        },
+    )
+
+    valid_row = pd.DataFrame([{
+        "Country Code": 1,
+        "City": "New Delhi",
+        "Longitude": 77.2,
+        "Latitude": 28.6,
+        "Cuisines": "Italian",
+        "Average Cost for two": 500,
+        "Currency": "Indian Rupees(Rs.)",
+        "Has Table booking": "No",
+        "Has Online delivery": "Yes",
+        "Is delivering now": "No",
+        "Price range": 2,
+        "Votes": 10,
+    }])
+
+    # Duplicate columns rejected
+    dup_df = pd.concat([valid_row, valid_row[["City"]]], axis=1)
+    with pytest.raises(ValueError, match="duplicate column"):
+        validate_inference_dataframe(dup_df, require_votes=True)
+
+    # Geographic bounds
+    bad_lat = valid_row.copy()
+    bad_lat["Latitude"] = 95.0
+    with pytest.raises(ValueError, match="Latitude"):
+        validate_inference_dataframe(bad_lat, require_votes=True)
+
+    bad_lon = valid_row.copy()
+    bad_lon["Longitude"] = -185.0
+    with pytest.raises(ValueError, match="Longitude"):
+        validate_inference_dataframe(bad_lon, require_votes=True)
+
+    # Non-negative integer checks for Country Code and Votes
+    frac_cc = valid_row.copy()
+    frac_cc["Country Code"] = 1.5
+    with pytest.raises(ValueError, match="integer"):
+        validate_inference_dataframe(frac_cc, require_votes=True)
+
+    frac_votes = valid_row.copy()
+    frac_votes["Votes"] = 12.5
+    with pytest.raises(ValueError, match="integer"):
+        validate_inference_dataframe(frac_votes, require_votes=True)
+
+    bool_votes = valid_row.copy()
+    bool_votes["Votes"] = True
+    with pytest.raises(ValueError, match="boolean"):
+        validate_inference_dataframe(bool_votes, require_votes=True)
+
+    # Negative cost rejected
+    neg_cost = valid_row.copy()
+    neg_cost["Average Cost for two"] = -100
+    with pytest.raises(ValueError, match="negative"):
+        validate_inference_dataframe(neg_cost, require_votes=True)
+
+    # Unfamiliar currency, city, and cuisine trigger clear UserWarnings without failing prediction
+    unfamiliar = valid_row.copy()
+    unfamiliar["Country Code"] = 999
+    unfamiliar["City"] = "Atlantis"
+    unfamiliar["Currency"] = "Atlantian Gold"
+    unfamiliar["Cuisines"] = "Martian Fusion"
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        preds = pipe.predict(unfamiliar)
+    messages = " | ".join(str(w.message) for w in caught)
+    assert "Unfamiliar Currency" in messages
+    assert "Unfamiliar (Country Code, City)" in messages
+    assert "Unfamiliar cuisine" in messages
+    assert np.isfinite(preds).all()
+
+
+def test_artifact_compatibility_metadata_and_strict_checks(tmp_path: Path):
+    df = _make_synthetic_df(35)
+    clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
+    fe = RestaurantFeatureEngineer(top_k_cuisines=5, ohe_min_frequency=2, include_votes=True)
+    X_tr = fe.fit_transform(clean_df, clean_df["Aggregate rating"])
+    mdl = Ridge(alpha=1.0).fit(X_tr, clean_df["Aggregate rating"])
+
+    # Good artifact passes strict compatibility check
+    good_pipe = RestaurantRatingPipeline(
+        feature_engineer=fe,
+        model=mdl,
+        model_name="Ridge",
+        metadata={
+            "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "environment": collect_environment_metadata(mdl),
+        },
+    )
+    good_path = tmp_path / "good.joblib"
+    joblib.dump(good_pipe, good_path)
+    loaded = load_pipeline(good_path, strict_compatibility=True)
+    assert loaded.compatibility_report()["compatible"] is True
+
+    # Mismatched major library version triggers critical mismatch under strict mode
+    bad_env = collect_environment_metadata(mdl)
+    bad_env["packages"]["scikit-learn"] = "99.0.0"
+    bad_pipe = RestaurantRatingPipeline(
+        feature_engineer=fe,
+        model=mdl,
+        model_name="Ridge",
+        metadata={
+            "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "environment": bad_env,
+        },
+    )
+    bad_path = tmp_path / "bad_sklearn.joblib"
+    joblib.dump(bad_pipe, bad_path)
+    with pytest.raises(RuntimeError, match="strict compatibility"):
+        load_pipeline(bad_path, strict_compatibility=True)
+
+
+def test_group_cv_and_repeated_brand_sensitivity():
+    df = _make_synthetic_df(120)
+    clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
+    grp_cv = run_group_cv_by_brand(clean_df, include_votes=True, n_splits=5)
+    assert not grp_cv.empty
+    assert {"group_cv_rmse_mean", "group_cv_r2_mean"}.issubset(grp_cv.columns)
+    assert np.isfinite(grp_cv["group_cv_rmse_mean"]).all()
+
+    rep_sens = run_chain_group_sensitivity(clean_df, n_splits=3, random_state=42)
+    assert rep_sens["n_splits"] == 3
+    assert np.isfinite(rep_sens["group_rated_rmse_mean"])
+    assert np.isfinite(rep_sens["group_rated_rmse_std"])

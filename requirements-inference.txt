@@ -1,0 +1,9 @@
+# Lightweight portable dependencies for inference, tabular models, and core tests
+# (No PyTorch, TensorFlow, or Jupyter required for saved pipeline inference.)
+numpy>=2.0.0
+pandas>=2.2.0
+scipy>=1.14.0
+scikit-learn>=1.6.0
+xgboost>=2.1.0
+lightgbm>=4.5.0
+joblib>=1.4.0

@@ -1,24 +1,66 @@
-"""Multi-framework regression models (scikit-learn, XGBoost, LightGBM, PyTorch, TensorFlow/Keras)
-plus Two-Stage Hurdle modeling, 95% Bootstrap CIs, and slice-based evaluation."""
+"""Multi-framework regression models (scikit-learn, optional XGBoost, LightGBM, PyTorch, TensorFlow/Keras)
+plus Two-Stage Hurdle modeling, row & group-aware 95% Bootstrap CIs, and slice-based evaluation."""
 
 from __future__ import annotations
 
 import copy
+import importlib.util
+import random
 from typing import Any
 
 import numpy as np
 import pandas as pd
-import torch
-import torch.nn as nn
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.dummy import DummyRegressor
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import LinearRegression, RidgeCV
 from sklearn.metrics import mean_absolute_error, mean_squared_error, median_absolute_error, r2_score
 from sklearn.tree import DecisionTreeRegressor
-from torch.utils.data import DataLoader, TensorDataset
-from lightgbm import LGBMRegressor
-from xgboost import XGBRegressor
+
+try:
+    import torch
+    import torch.nn as nn
+    from torch.utils.data import DataLoader, TensorDataset
+
+    HAS_TORCH = True
+except ImportError:  # pragma: no cover
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+    DataLoader = None  # type: ignore[assignment]
+    TensorDataset = None  # type: ignore[assignment]
+    HAS_TORCH = False
+
+try:
+    from lightgbm import LGBMRegressor
+
+    HAS_LIGHTGBM = True
+except ImportError:  # pragma: no cover
+    LGBMRegressor = None  # type: ignore[assignment]
+    HAS_LIGHTGBM = False
+
+try:
+    from xgboost import XGBRegressor
+
+    HAS_XGBOOST = True
+except ImportError:  # pragma: no cover
+    XGBRegressor = None  # type: ignore[assignment]
+    HAS_XGBOOST = False
+
+HAS_TENSORFLOW = (
+    importlib.util.find_spec("tensorflow") is not None
+    and importlib.util.find_spec("keras") is not None
+)
+
+
+def get_available_frameworks() -> dict[str, bool]:
+    """Return runtime availability flags for optional ML/DL frameworks."""
+    return {
+        "scikit-learn": True,
+        "xgboost": HAS_XGBOOST,
+        "lightgbm": HAS_LIGHTGBM,
+        "pytorch": HAS_TORCH,
+        "tensorflow": HAS_TENSORFLOW,
+    }
 
 
 def compute_regression_metrics(
@@ -57,19 +99,39 @@ def bootstrap_metric_ci(
     y_pred: np.ndarray,
     n_boot: int = 1000,
     seed: int = 42,
+    groups: np.ndarray | pd.Series | None = None,
 ) -> dict[str, tuple[float, float]]:
-    """Compute 95% percentile bootstrap confidence intervals for RMSE, MAE, and R2."""
+    """Compute 95% percentile bootstrap confidence intervals for RMSE, MAE, and R2.
+
+    When `groups` is provided (e.g., `Restaurant Name` or `(Country Code, City)`),
+    resamples entire clusters with replacement (group-aware block bootstrap) so
+    correlated outlets belonging to the same chain or city are not treated as independent.
+    """
     y_true = np.asarray(y_true, dtype=float)
     y_pred = np.asarray(y_pred, dtype=float)
     rng = np.random.default_rng(seed)
     n = len(y_true)
+
+    cluster_indices: list[np.ndarray] | None = None
+    if groups is not None:
+        group_series = pd.Series(np.asarray(groups, dtype=object))
+        _, inverse = np.unique(group_series.astype(str), return_inverse=True)
+        order = np.argsort(inverse, kind="mergesort")
+        sorted_inv = inverse[order]
+        split_points = np.flatnonzero(np.diff(sorted_inv)) + 1
+        cluster_indices = np.split(order, split_points)
+        n_clusters = len(cluster_indices)
 
     rmse_samples = np.empty(n_boot, dtype=float)
     mae_samples = np.empty(n_boot, dtype=float)
     r2_samples = np.empty(n_boot, dtype=float)
 
     for b in range(n_boot):
-        idx = rng.integers(0, n, size=n)
+        if cluster_indices is not None:
+            sampled_clusters = rng.integers(0, n_clusters, size=n_clusters)
+            idx = np.concatenate([cluster_indices[c] for c in sampled_clusters])
+        else:
+            idx = rng.integers(0, n, size=n)
         yt = y_true[idx]
         yp = y_pred[idx]
         err = yt - yp
@@ -89,35 +151,38 @@ def bootstrap_metric_ci(
     }
 
 
-class _ResidualMLP(nn.Module):
-    """Tabular Residual MLP with LayerNorm, SiLU activations, and Dropout."""
+if HAS_TORCH:
+    class _ResidualMLP(nn.Module):
+        """Tabular Residual MLP with LayerNorm, SiLU activations, and Dropout."""
 
-    def __init__(self, in_features: int, hidden_dim: int = 128, dropout: float = 0.15) -> None:
-        super().__init__()
-        self.input_proj = nn.Sequential(
-            nn.Linear(in_features, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-            nn.SiLU(),
-        )
-        self.block1 = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-            nn.SiLU(),
-            nn.Dropout(dropout),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.LayerNorm(hidden_dim),
-        )
-        self.act = nn.SiLU()
-        self.head = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim // 2),
-            nn.SiLU(),
-            nn.Linear(hidden_dim // 2, 1),
-        )
+        def __init__(self, in_features: int, hidden_dim: int = 128, dropout: float = 0.15) -> None:
+            super().__init__()
+            self.input_proj = nn.Sequential(
+                nn.Linear(in_features, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.SiLU(),
+            )
+            self.block1 = nn.Sequential(
+                nn.Linear(hidden_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+                nn.SiLU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim, hidden_dim),
+                nn.LayerNorm(hidden_dim),
+            )
+            self.act = nn.SiLU()
+            self.head = nn.Sequential(
+                nn.Linear(hidden_dim, hidden_dim // 2),
+                nn.SiLU(),
+                nn.Linear(hidden_dim // 2, 1),
+            )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = self.input_proj(x)
-        h = self.act(h + self.block1(h))
-        return self.head(h).squeeze(-1)
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            h = self.input_proj(x)
+            h = self.act(h + self.block1(h))
+            return self.head(h).squeeze(-1)
+else:  # pragma: no cover
+    _ResidualMLP = None  # type: ignore[assignment,misc]
 
 
 class PyTorchTabularRegressor(BaseEstimator, RegressorMixin):
@@ -153,8 +218,21 @@ class PyTorchTabularRegressor(BaseEstimator, RegressorMixin):
         y: pd.Series | np.ndarray,
         eval_set: tuple[pd.DataFrame | np.ndarray, pd.Series | np.ndarray] | None = None,
     ) -> "PyTorchTabularRegressor":
-        torch.manual_seed(self.random_state)
+        if not HAS_TORCH:
+            raise ImportError(
+                "PyTorch is required for PyTorchTabularRegressor. "
+                "Install training dependencies with: pip install -r requirements.txt"
+            )
+
+        random.seed(self.random_state)
         np.random.seed(self.random_state)
+        torch.manual_seed(self.random_state)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(self.random_state)
+        if hasattr(torch.backends, "cudnn"):
+            torch.backends.cudnn.deterministic = True
+            torch.backends.cudnn.benchmark = False
+        torch.use_deterministic_algorithms(True, warn_only=True)
 
         X_arr = np.asarray(X, dtype=np.float32)
         y_arr = np.asarray(y, dtype=np.float32)
@@ -176,10 +254,13 @@ class PyTorchTabularRegressor(BaseEstimator, RegressorMixin):
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=self.max_epochs)
         criterion = nn.MSELoss()
 
+        dl_generator = torch.Generator()
+        dl_generator.manual_seed(self.random_state)
         loader = DataLoader(
             TensorDataset(torch.from_numpy(X_tr), torch.from_numpy(y_tr)),
             batch_size=self.batch_size,
             shuffle=True,
+            generator=dl_generator,
         )
         X_val_t = torch.from_numpy(X_val)
         y_val_t = torch.from_numpy(y_val)
@@ -221,9 +302,17 @@ class PyTorchTabularRegressor(BaseEstimator, RegressorMixin):
 
         self.model_.load_state_dict(best_state)
         self.best_val_loss_ = best_val_loss
+        self.reproducibility_info_ = {
+            "seed": self.random_state,
+            "dataloader_generator_seeded": True,
+            "deterministic_algorithms": True,
+            "cudnn_deterministic": bool(getattr(getattr(torch.backends, "cudnn", None), "deterministic", False)),
+        }
         return self
 
     def predict(self, X: pd.DataFrame | np.ndarray) -> np.ndarray:
+        if not HAS_TORCH:
+            raise ImportError("PyTorch is required to run predictions with PyTorchTabularRegressor.")
         self.model_.eval()
         X_t = torch.from_numpy(np.asarray(X, dtype=np.float32))
         with torch.no_grad():
@@ -262,10 +351,25 @@ class KerasTabularRegressor(BaseEstimator, RegressorMixin):
         y: pd.Series | np.ndarray,
         eval_set: tuple[pd.DataFrame | np.ndarray, pd.Series | np.ndarray] | None = None,
     ) -> "KerasTabularRegressor":
-        import tensorflow as tf
-        import keras
+        try:
+            import tensorflow as tf
+            import keras
+        except ImportError as exc:  # pragma: no cover
+            raise ImportError(
+                "TensorFlow and Keras are required for KerasTabularRegressor. "
+                "Install training dependencies with: pip install -r requirements.txt"
+            ) from exc
 
+        random.seed(self.random_state)
+        np.random.seed(self.random_state)
         keras.utils.set_random_seed(self.random_state)
+        op_determinism_enabled = False
+        try:
+            tf.config.experimental.enable_op_determinism()
+            op_determinism_enabled = True
+        except Exception:
+            op_determinism_enabled = False
+
         X_arr = np.asarray(X, dtype=np.float32)
         y_arr = np.asarray(y, dtype=np.float32)
 
@@ -304,6 +408,7 @@ class KerasTabularRegressor(BaseEstimator, RegressorMixin):
                 epochs=self.max_epochs,
                 batch_size=self.batch_size,
                 callbacks=callbacks,
+                shuffle=True,
                 verbose=0,
             )
         else:
@@ -314,11 +419,17 @@ class KerasTabularRegressor(BaseEstimator, RegressorMixin):
                 epochs=self.max_epochs,
                 batch_size=self.batch_size,
                 callbacks=callbacks,
+                shuffle=True,
                 verbose=0,
             )
 
         self.model_ = model
         self.history_ = {k: [float(v) for v in vals] for k, vals in hist.history.items()}
+        self.reproducibility_info_ = {
+            "seed": self.random_state,
+            "keras_random_seed_set": True,
+            "tf_op_determinism_enabled": op_determinism_enabled,
+        }
         return self
 
     def predict(self, X: pd.DataFrame | np.ndarray) -> np.ndarray:
@@ -335,8 +446,9 @@ class TwoStageHurdleRegressor(BaseEstimator, RegressorMixin):
     Prediction: P(is_rated) * E[rating | is_rated].
     """
 
-    def __init__(self, random_state: int = 42) -> None:
+    def __init__(self, random_state: int = 42, reg_n_estimators: int | None = None) -> None:
         self.random_state = random_state
+        self.reg_n_estimators = reg_n_estimators
 
     def fit(
         self,
@@ -344,6 +456,12 @@ class TwoStageHurdleRegressor(BaseEstimator, RegressorMixin):
         y: pd.Series | np.ndarray,
         eval_set: tuple[pd.DataFrame | np.ndarray, pd.Series | np.ndarray] | None = None,
     ) -> "TwoStageHurdleRegressor":
+        if not HAS_XGBOOST:
+            raise ImportError(
+                "xgboost is required for TwoStageHurdleRegressor. "
+                "Install dependencies with: pip install -r requirements-inference.txt"
+            )
+
         y_arr = np.asarray(y, dtype=float)
         is_rated = (y_arr > 0).astype(int)
 
@@ -357,8 +475,9 @@ class TwoStageHurdleRegressor(BaseEstimator, RegressorMixin):
         self.clf_.fit(X, is_rated)
 
         rated_mask = y_arr > 0
+        n_est = self.reg_n_estimators if self.reg_n_estimators is not None else 800
         self.reg_ = XGBRegressor(
-            n_estimators=800,
+            n_estimators=n_est,
             learning_rate=0.03,
             max_depth=5,
             subsample=0.85,
@@ -368,9 +487,9 @@ class TwoStageHurdleRegressor(BaseEstimator, RegressorMixin):
             min_child_weight=5,
             random_state=self.random_state,
             n_jobs=-1,
-            early_stopping_rounds=40 if eval_set is not None else None,
+            early_stopping_rounds=40 if (eval_set is not None and self.reg_n_estimators is None) else None,
         )
-        if eval_set is not None:
+        if eval_set is not None and self.reg_n_estimators is None:
             X_val, y_val = eval_set
             y_val_arr = np.asarray(y_val, dtype=float)
             val_rated = y_val_arr > 0
@@ -402,10 +521,19 @@ def build_model_zoo(
     random_state: int = 42,
     clip_min: float = 0.0,
     clip_max: float = 4.9,
-    include_keras: bool = True,
-    include_hurdle: bool = True,
+    include_xgb: bool | None = None,
+    include_lgbm: bool | None = None,
+    include_torch: bool | None = None,
+    include_keras: bool | None = None,
+    include_hurdle: bool | None = None,
 ) -> dict[str, Any]:
-    """Instantiate the full suite of regression models across scikit-learn, XGBoost, LightGBM, PyTorch, and Keras."""
+    """Instantiate regression models across scikit-learn and any available optional ML/DL frameworks."""
+    use_xgb = HAS_XGBOOST if include_xgb is None else include_xgb
+    use_lgbm = HAS_LIGHTGBM if include_lgbm is None else include_lgbm
+    use_torch = HAS_TORCH if include_torch is None else include_torch
+    use_keras = HAS_TENSORFLOW if include_keras is None else include_keras
+    use_hurdle = HAS_XGBOOST if include_hurdle is None else include_hurdle
+
     models: dict[str, Any] = {
         "Naive Mean Baseline": DummyRegressor(strategy="mean"),
         "Linear Regression": LinearRegression(),
@@ -431,7 +559,11 @@ def build_model_zoo(
             validation_fraction=0.15,
             random_state=random_state,
         ),
-        "XGBoost": XGBRegressor(
+    }
+    if use_xgb:
+        if not HAS_XGBOOST:
+            raise ImportError("xgboost is requested but not installed.")
+        models["XGBoost"] = XGBRegressor(
             n_estimators=1000,
             learning_rate=0.03,
             max_depth=5,
@@ -443,8 +575,11 @@ def build_model_zoo(
             early_stopping_rounds=40,
             random_state=random_state,
             n_jobs=-1,
-        ),
-        "LightGBM": LGBMRegressor(
+        )
+    if use_lgbm:
+        if not HAS_LIGHTGBM:
+            raise ImportError("lightgbm is requested but not installed.")
+        models["LightGBM"] = LGBMRegressor(
             n_estimators=1000,
             learning_rate=0.03,
             num_leaves=31,
@@ -456,8 +591,11 @@ def build_model_zoo(
             random_state=random_state,
             n_jobs=-1,
             verbose=-1,
-        ),
-        "PyTorch Residual MLP": PyTorchTabularRegressor(
+        )
+    if use_torch:
+        if not HAS_TORCH:
+            raise ImportError("torch is requested but not installed.")
+        models["PyTorch Residual MLP"] = PyTorchTabularRegressor(
             hidden_dim=192,
             dropout=0.10,
             lr=1.5e-3,
@@ -467,9 +605,10 @@ def build_model_zoo(
             clip_min=clip_min,
             clip_max=clip_max,
             random_state=random_state,
-        ),
-    }
-    if include_keras:
+        )
+    if use_keras:
+        if not HAS_TENSORFLOW:
+            raise ImportError("tensorflow/keras is requested but not installed.")
         models["TensorFlow/Keras MLP"] = KerasTabularRegressor(
             hidden_units=(192, 96, 48),
             dropout=0.10,
@@ -481,6 +620,8 @@ def build_model_zoo(
             clip_max=clip_max,
             random_state=random_state,
         )
-    if include_hurdle:
+    if use_hurdle:
+        if not HAS_XGBOOST:
+            raise ImportError("xgboost is required for Two-Stage Hurdle (XGB) but not installed.")
         models["Two-Stage Hurdle (XGB)"] = TwoStageHurdleRegressor(random_state=random_state)
     return models

@@ -190,6 +190,11 @@ def _country_city_locality_keys(df: pd.DataFrame) -> pd.Series:
     )
 
 
+def _curr_price_range_keys(df: pd.DataFrame) -> pd.Series:
+    pr = pd.to_numeric(df["Price range"], errors="coerce").fillna(-1).astype(int).astype(str)
+    return df["Currency"].astype(str) + "::" + pr
+
+
 def _haversine_km(lat1: np.ndarray, lon1: np.ndarray, lat2: np.ndarray, lon2: np.ndarray) -> np.ndarray:
     lat1_r, lon1_r = np.radians(lat1), np.radians(lon1)
     lat2_r, lon2_r = np.radians(lat2), np.radians(lon2)
@@ -254,8 +259,9 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
         self.country_coord_meds_ = df.groupby("Country Code")[["Latitude", "Longitude"]].median().dropna()
         self.global_lat_med_ = float(df["Latitude"].median())
         self.global_lon_med_ = float(df["Longitude"].median())
+        self._build_fast_lookup_maps()
 
-        imp_lat, imp_lon = self._impute_coords(df)
+        imp_lat, imp_lon = self._impute_coords(df, cc_city_key=cc_city_key)
 
         # Fit BallTree on valid training coordinates ONLY
         valid_train_mask = df["has_valid_coords"].to_numpy() == 1
@@ -270,6 +276,7 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
             df.groupby(["Currency", "Price range"])["Average Cost for two"].median().dropna()
         )
         self.curr_cost_meds_ = df.groupby("Currency")["Average Cost for two"].median().dropna()
+        self._build_cost_lookup_map()
 
         imp_cost = self._impute_cost(df)
         valid_cost_mask = ~np.isnan(imp_cost)
@@ -307,10 +314,13 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
         # 4. Chain frequency in training split
         self.train_name_counts_ = df["Restaurant Name"].astype(str).value_counts()
 
-        # 5. Top-K individual cuisines vocabulary from training split
+        # 5. Top-K individual cuisines vocabulary & training domain vocabularies
         parsed_cuisines = _parse_cuisines_series(df["Cuisines"])
         cuisine_counter = Counter(c for row in parsed_cuisines for c in row if c != "Unknown")
         self.top_cuisines_ = [c for c, _ in cuisine_counter.most_common(self.top_k_cuisines)]
+        self.known_cuisines_ = frozenset(cuisine_counter.keys())
+        self.known_cities_ = frozenset(cc_city_key.astype(str).unique())
+        self.known_currencies_ = frozenset(self.curr_log_cost_stats_.index.astype(str))
 
         # 6. Prepare categorical dataframes for encoders (composite keys prevent city/locality collisions)
         primary_cuisine = pd.Series([row[0] if row else "Unknown" for row in parsed_cuisines], index=df.index)
@@ -395,7 +405,7 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
         df = X.copy()
         cc_city_key = _country_city_keys(df)
         cc_city_loc_key = _country_city_locality_keys(df)
-        imp_lat, imp_lon = self._impute_coords(df)
+        imp_lat, imp_lon = self._impute_coords(df, cc_city_key=cc_city_key)
         imp_cost = self._impute_cost(df)
         parsed_cuisines = _parse_cuisines_series(df["Cuisines"])
         primary_cuisine = pd.Series([row[0] if row else "Unknown" for row in parsed_cuisines], index=df.index)
@@ -439,40 +449,76 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
     def get_feature_names_out(self, input_features: Iterable[str] | None = None) -> np.ndarray:
         return np.asarray(self.feature_names_out_)
 
-    def _impute_coords(self, df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    def _build_fast_lookup_maps(self) -> None:
+        if len(self.city_coord_meds_) > 0:
+            city_keys = [f"{cc}::{city}" for cc, city in self.city_coord_meds_.index]
+            self._city_lat_map = pd.Series(self.city_coord_meds_["Latitude"].to_numpy(dtype=float), index=city_keys)
+            self._city_lon_map = pd.Series(self.city_coord_meds_["Longitude"].to_numpy(dtype=float), index=city_keys)
+        else:
+            self._city_lat_map = pd.Series(dtype=float)
+            self._city_lon_map = pd.Series(dtype=float)
+
+    def _build_cost_lookup_map(self) -> None:
+        if len(self.curr_pr_cost_meds_) > 0:
+            cp_keys = [f"{curr}::{int(pr)}" for curr, pr in self.curr_pr_cost_meds_.index]
+            self._curr_pr_cost_map = pd.Series(self.curr_pr_cost_meds_.to_numpy(dtype=float), index=cp_keys)
+        else:
+            self._curr_pr_cost_map = pd.Series(dtype=float)
+
+    def _lookup_city_country_coords(
+        self, df: pd.DataFrame, cc_city_key: pd.Series | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Vectorized lookup of (Country Code, City) -> Country Code -> Global median coordinates."""
+        if not hasattr(self, "_city_lat_map"):
+            self._build_fast_lookup_maps()
+        if cc_city_key is None:
+            cc_city_key = _country_city_keys(df)
+        c_lat = (
+            cc_city_key.map(self._city_lat_map)
+            .fillna(df["Country Code"].map(self.country_coord_meds_["Latitude"]))
+            .fillna(self.global_lat_med_)
+            .to_numpy(dtype=float)
+        )
+        c_lon = (
+            cc_city_key.map(self._city_lon_map)
+            .fillna(df["Country Code"].map(self.country_coord_meds_["Longitude"]))
+            .fillna(self.global_lon_med_)
+            .to_numpy(dtype=float)
+        )
+        return c_lat, c_lon
+
+    def _impute_coords(
+        self, df: pd.DataFrame, cc_city_key: pd.Series | None = None
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Vectorized hierarchical coordinate imputation."""
         lat = df["Latitude"].to_numpy(dtype=float).copy()
         lon = df["Longitude"].to_numpy(dtype=float).copy()
-        miss_idx = np.where(np.isnan(lat) | np.isnan(lon))[0]
-        for pos in miss_idx:
-            cc = df["Country Code"].iloc[pos]
-            city = df["City"].iloc[pos]
-            if (cc, city) in self.city_coord_meds_.index:
-                c_lat, c_lon = self.city_coord_meds_.loc[(cc, city), ["Latitude", "Longitude"]]
-            elif cc in self.country_coord_meds_.index:
-                c_lat, c_lon = self.country_coord_meds_.loc[cc, ["Latitude", "Longitude"]]
-            else:
-                c_lat, c_lon = self.global_lat_med_, self.global_lon_med_
-            if np.isnan(lat[pos]):
-                lat[pos] = float(c_lat)
-            if np.isnan(lon[pos]):
-                lon[pos] = float(c_lon)
+        miss_lat = np.isnan(lat)
+        miss_lon = np.isnan(lon)
+        if miss_lat.any() or miss_lon.any():
+            c_lat, c_lon = self._lookup_city_country_coords(df, cc_city_key=cc_city_key)
+            lat = np.where(miss_lat, c_lat, lat)
+            lon = np.where(miss_lon, c_lon, lon)
         return lat, lon
 
     def _impute_cost(self, df: pd.DataFrame) -> np.ndarray:
-        """Impute missing cost strictly within Currency ((Currency, Price range) -> Currency).
+        """Vectorized cost imputation strictly within Currency ((Currency, Price range) -> Currency).
 
         Unseen currencies remain `np.nan` so raw monetary figures are never mixed across
         unrelated currencies.
         """
+        if not hasattr(self, "_curr_pr_cost_map"):
+            self._build_cost_lookup_map()
         cost = df["Average Cost for two"].to_numpy(dtype=float).copy()
-        miss_idx = np.where(np.isnan(cost))[0]
-        for pos in miss_idx:
-            curr = df["Currency"].iloc[pos]
-            pr = df["Price range"].iloc[pos]
-            if (curr, pr) in self.curr_pr_cost_meds_.index:
-                cost[pos] = float(self.curr_pr_cost_meds_.loc[(curr, pr)])
-            elif curr in self.curr_cost_meds_.index:
-                cost[pos] = float(self.curr_cost_meds_.loc[curr])
+        miss_mask = np.isnan(cost)
+        if miss_mask.any():
+            cp_keys = _curr_price_range_keys(df)
+            imputed = (
+                cp_keys.map(self._curr_pr_cost_map)
+                .fillna(df["Currency"].map(self.curr_cost_meds_))
+                .to_numpy(dtype=float)
+            )
+            cost = np.where(miss_mask, imputed, cost)
         return cost
 
     def _assemble_features(
@@ -487,24 +533,17 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
         te_encoded: np.ndarray,
         is_train: bool,
     ) -> pd.DataFrame:
-        feats = pd.DataFrame(index=df.index)
+        feature_cols: dict[str, np.ndarray] = {}
 
-        # Coordinates & distance from (Country Code, City) centroid
-        feats["Latitude"] = imp_lat
-        feats["Longitude"] = imp_lon
-        city_lats = np.empty(len(df), dtype=float)
-        city_lons = np.empty(len(df), dtype=float)
-        for i, (cc, city) in enumerate(zip(df["Country Code"], df["City"])):
-            if (cc, city) in self.city_coord_meds_.index:
-                city_lats[i], city_lons[i] = self.city_coord_meds_.loc[(cc, city), ["Latitude", "Longitude"]]
-            elif cc in self.country_coord_meds_.index:
-                city_lats[i], city_lons[i] = self.country_coord_meds_.loc[cc, ["Latitude", "Longitude"]]
-            else:
-                city_lats[i], city_lons[i] = self.global_lat_med_, self.global_lon_med_
+        # Coordinates & vectorized distance from (Country Code, City) centroid
+        feature_cols["Latitude"] = imp_lat
+        feature_cols["Longitude"] = imp_lon
+        city_lats, city_lons = self._lookup_city_country_coords(df, cc_city_key=cc_city_key)
 
         dist_km = _haversine_km(imp_lat, imp_lon, city_lats, city_lons)
-        feats["dist_from_city_center_km"] = np.clip(dist_km, 0.0, 200.0)
-        feats["log_dist_from_city_center_km"] = np.log1p(feats["dist_from_city_center_km"])
+        dist_clipped = np.clip(dist_km, 0.0, 200.0)
+        feature_cols["dist_from_city_center_km"] = dist_clipped
+        feature_cols["log_dist_from_city_center_km"] = np.log1p(dist_clipped)
 
         # Spatial dining density within 2km of training outlets (subtract self for valid training rows)
         coords_rad = np.radians(np.column_stack([imp_lat, imp_lon]))
@@ -513,21 +552,21 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
         if is_train:
             valid_mask = df["has_valid_coords"].to_numpy() == 1
             counts[valid_mask] = np.maximum(0.0, counts[valid_mask] - 1.0)
-        feats["log_local_density_2km"] = np.log1p(counts)
+        feature_cols["log_local_density_2km"] = np.log1p(counts)
 
         # Currency-safe cost features with currency-independent Price range fallback
         known_currency = df["Currency"].isin(self.curr_log_cost_stats_.index).to_numpy()
         valid_cost = (~np.isnan(imp_cost)) & known_currency
         cost_unavailable = (~valid_cost).astype(float)
-        feats["cost_unavailable"] = cost_unavailable
+        feature_cols["cost_unavailable"] = cost_unavailable
 
         log_cost = np.where(valid_cost, np.log1p(np.where(valid_cost, imp_cost, 0.0)), self.global_log_cost_mean_)
-        feats["log_cost"] = log_cost
+        feature_cols["log_cost"] = log_cost
 
         curr_means = df["Currency"].map(self.curr_log_cost_stats_["mean"]).to_numpy(dtype=float)
         curr_stds = df["Currency"].map(self.curr_log_cost_stats_["std"]).to_numpy(dtype=float)
         pr_fallback_z = df["Price range"].map(self.price_range_z_map_).fillna(0.0).to_numpy(dtype=float)
-        feats["cost_z_within_currency"] = np.where(
+        feature_cols["cost_z_within_currency"] = np.where(
             valid_cost,
             (log_cost - np.where(valid_cost, curr_means, 0.0)) / np.where(valid_cost, curr_stds, 1.0),
             pr_fallback_z,
@@ -536,25 +575,25 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
         # City-relative cost keyed by (Country Code, City)
         city_med_cost = cc_city_key.map(self.city_log_cost_meds_).to_numpy(dtype=float)
         has_city_cost = valid_cost & (~np.isnan(city_med_cost))
-        feats["cost_vs_city_median"] = np.where(
+        feature_cols["cost_vs_city_median"] = np.where(
             has_city_cost,
             log_cost - np.where(has_city_cost, city_med_cost, 0.0),
             0.0,
         )
 
         # Ordinal Price range (0..3)
-        feats["price_range_ord"] = self.ordinal_encoder_.transform(df[["Price range"]]).ravel()
+        feature_cols["price_range_ord"] = self.ordinal_encoder_.transform(df[["Price range"]]).ravel()
 
         # Engagement / Votes features keyed by (Country Code, City) -> Country Code -> Global
         if self.include_votes:
             votes = df["Votes"].to_numpy(dtype=float)
             log_votes = np.log1p(votes)
-            feats["Votes"] = votes
-            feats["log_votes"] = log_votes
+            feature_cols["Votes"] = votes
+            feature_cols["log_votes"] = log_votes
             city_v_mean = cc_city_key.map(self.city_log_votes_mean_)
             country_v_mean = df["Country Code"].map(self.country_log_votes_mean_)
             baseline_v = city_v_mean.fillna(country_v_mean).fillna(self.global_log_votes_mean_).to_numpy(dtype=float)
-            feats["votes_rel_to_city"] = log_votes - baseline_v
+            feature_cols["votes_rel_to_city"] = log_votes - baseline_v
 
         # Operational, missingness & venue indicators
         for col in [
@@ -568,25 +607,28 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
             "addr_is_hotel",
             "addr_length",
         ]:
-            feats[col] = df[col].to_numpy(dtype=float)
+            feature_cols[col] = df[col].to_numpy(dtype=float)
 
         # Chain footprint from training counts only
         chain_counts = df["Restaurant Name"].astype(str).map(self.train_name_counts_).fillna(1.0).to_numpy(dtype=float)
-        feats["is_chain"] = (chain_counts > 1.0).astype(float)
-        feats["log_chain_outlets"] = np.log1p(chain_counts)
+        feature_cols["is_chain"] = (chain_counts > 1.0).astype(float)
+        feature_cols["log_chain_outlets"] = np.log1p(chain_counts)
 
         # Cuisine structure + top-K multi-hot encoding
-        feats["cuisine_count"] = np.asarray([0 if r == ["Unknown"] else len(r) for r in parsed_cuisines], dtype=float)
-        feats["is_multi_cuisine"] = (feats["cuisine_count"] > 1).astype(float)
+        cuisine_counts = np.asarray([0 if r == ["Unknown"] else len(r) for r in parsed_cuisines], dtype=float)
+        feature_cols["cuisine_count"] = cuisine_counts
+        feature_cols["is_multi_cuisine"] = (cuisine_counts > 1).astype(float)
         cuisine_sets = [set(r) for r in parsed_cuisines]
         for cname in self.top_cuisines_:
             safe_col = "cuisine_" + re.sub(r"[^A-Za-z0-9]+", "_", cname).strip("_")
-            feats[safe_col] = np.asarray([1.0 if cname in s else 0.0 for s in cuisine_sets], dtype=float)
+            feature_cols[safe_col] = np.asarray([1.0 if cname in s else 0.0 for s in cuisine_sets], dtype=float)
 
         # Cross-fitted Target Encodings (using composite geo keys)
         te_names = ["te_Country_Code", "te_Country_City", "te_Country_City_Locality", "te_primary_cuisine"]
         for j, name in enumerate(te_names):
-            feats[name] = te_encoded[:, j]
+            feature_cols[name] = te_encoded[:, j]
+
+        feats = pd.DataFrame(feature_cols, index=df.index)
 
         # One-Hot Encoded nominal geography/currency (rare categories grouped)
         ohe_arr = self.ohe_.transform(ohe_df)
@@ -595,5 +637,4 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
             for n in self.ohe_.get_feature_names_out()
         ]
         ohe_frame = pd.DataFrame(ohe_arr, columns=ohe_names, index=df.index)
-        feats = pd.concat([feats, ohe_frame], axis=1)
-        return feats
+        return pd.concat([feats, ohe_frame], axis=1)
