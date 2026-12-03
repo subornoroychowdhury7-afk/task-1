@@ -494,7 +494,8 @@ def run_geographic_holdout_cv(
     include_votes: bool = True,
     n_splits: int = 5,
     random_state: int = 42,
-) -> pd.DataFrame:
+    return_fold_details: bool = False,
+) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
     """Run GroupKFold CV grouped by (Country Code, City) to measure unseen-city generalization.
 
     This evaluates whether the model can predict ratings for entirely new cities,
@@ -512,6 +513,8 @@ def run_geographic_holdout_cv(
         df_te = df_clean.iloc[te_idx].reset_index(drop=True)
         y_tr = df_tr["Aggregate rating"].to_numpy(dtype=float)
         y_te = df_te["Aggregate rating"].to_numpy(dtype=float)
+        n_test_cities = int(groups.iloc[te_idx].nunique())
+        test_rated_frac = float((y_te > 0).mean()) if len(y_te) > 0 else 0.0
 
         fe = RestaurantFeatureEngineer(include_votes=include_votes, random_state=random_state + fold)
         X_tr = fe.fit_transform(df_tr, y_tr)
@@ -523,7 +526,17 @@ def run_geographic_holdout_cv(
             mdl.fit(X_tr, y_tr)
             pred = np.clip(mdl.predict(X_te), clip_lo, 4.9)
             m = compute_regression_metrics(y_te, pred)
-            cv_records.append({"fold": fold, "model": name, "rmse": m["rmse"], "mae": m["mae"], "r2": m["r2"]})
+            cv_records.append({
+                "fold": fold,
+                "model": name,
+                "n_train_rows": int(len(df_tr)),
+                "n_test_rows": int(len(df_te)),
+                "n_test_cities": n_test_cities,
+                "test_rated_fraction": test_rated_frac,
+                "rmse": m["rmse"],
+                "mae": m["mae"],
+                "r2": m["r2"],
+            })
 
     cv_df = pd.DataFrame(cv_records)
     summary = cv_df.groupby("model")[["rmse", "mae", "r2"]].agg(["mean", "std"]).reset_index()
@@ -536,7 +549,10 @@ def run_geographic_holdout_cv(
         "geo_cv_r2_mean",
         "geo_cv_r2_std",
     ]
-    return summary.sort_values("geo_cv_rmse_mean").reset_index(drop=True)
+    summary = summary.sort_values("geo_cv_rmse_mean").reset_index(drop=True)
+    if return_fold_details:
+        return summary, cv_df
+    return summary
 
 
 def run_diagnostic_ablations(track_a: dict) -> dict[str, dict[str, float]]:
@@ -844,9 +860,13 @@ def main() -> None:
     print("\n=== REPEATED 5-SPLIT GROUP SHUFFLE BY RESTAURANT NAME ===", grp_metrics)
     print("=== DIAGNOSTIC ABLATIONS ===", ablations)
 
-    # Geographic holdout CV (unseen cities)
-    geo_cv_b = run_geographic_holdout_cv(rated_df, include_votes=True, n_splits=5)
-    geo_cv_a = run_geographic_holdout_cv(clean_df, include_votes=True, n_splits=5)
+    # Geographic holdout CV (unseen cities + fold-level audit logs)
+    geo_cv_b, geo_cv_b_folds = run_geographic_holdout_cv(
+        rated_df, include_votes=True, n_splits=5, return_fold_details=True
+    )
+    geo_cv_a, geo_cv_a_folds = run_geographic_holdout_cv(
+        clean_df, include_votes=True, n_splits=5, return_fold_details=True
+    )
     print("\n=== GEOGRAPHIC HOLDOUT CV (RATED ONLY — UNSEEN CITIES) ===")
     print(geo_cv_b.round(4).to_string(index=False))
     print("\n=== GEOGRAPHIC HOLDOUT CV (FULL DATASET — UNSEEN CITIES) ===")
@@ -900,6 +920,8 @@ def main() -> None:
     repeated_group_cv_c_folds.to_csv(out_dir / "repeated_group_cv_5fold_coldstart_folds.csv", index=False)
     geo_cv_a.to_csv(out_dir / "geo_cv_5fold_full.csv", index=False)
     geo_cv_b.to_csv(out_dir / "geo_cv_5fold_rated.csv", index=False)
+    geo_cv_a_folds.to_csv(out_dir / "geo_cv_5fold_full_folds.csv", index=False)
+    geo_cv_b_folds.to_csv(out_dir / "geo_cv_5fold_rated_folds.csv", index=False)
     slice_df.to_csv(out_dir / "slice_analysis_best_full.csv", index=False)
     perm_b_df.to_csv(out_dir / "permutation_importance_rated.csv", index=False)
     shap_b_df.to_csv(out_dir / "shap_importance_rated.csv", index=False)

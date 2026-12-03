@@ -92,7 +92,11 @@ pip install -e ".[boost,dl,explain,notebook,dev]"
 conda env create -f conda/environment.yml
 conda activate cognifyz-task1-restaurant-ratings
 ```
-> **Note on `requirements.txt` vs `pyproject.toml`**: `requirements.txt` contains only core portable dependencies (`numpy`, `pandas`, `scipy`, `scikit-learn`, `joblib`). For full training, boosting, deep learning, SHAP, and notebook execution, install `.[boost,dl,explain,notebook,dev]` (or `.[all]`). `requirements-lock.txt` is a `uv pip compile` snapshot captured on **Windows (`win_amd64`, Python 3.12)** for exact Windows reproduction only.
+> **Dependency Strategy (`requirements-inference-linux.lock` vs `requirements-lock.txt` vs `requirements.txt`)**:
+> - **`requirements-inference-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) lockfile generated via `uv pip compile` and enforced in the Python 3.12 Linux inference CI job for reproducible container/server installs.
+> - **`requirements-lock.txt`**: Platform-specific `uv pip compile` snapshot captured on **Windows (`win_amd64`, Python 3.12)** for exact Windows full-environment reproduction only.
+> - **`requirements.txt`**: Portable runtime dependency specification consumed automatically by Streamlit Community Cloud (`app.py`).
+> - **`pyproject.toml` extras**: Use `pip install -e ".[boost,dl,explain,notebook,dev,app]"` for full training, notebook execution, and development across Linux, macOS, Windows, and Colab.
 
 ### 3. Run Automated Tests
 ```bash
@@ -164,7 +168,9 @@ Open [Task1_Predict_Restaurant_Ratings.ipynb](Task1_Predict_Restaurant_Ratings.i
 
 ---
 
-## 5. Dataset Provenance & Licensing
+## 5. Dataset Provenance, Attribution & Licensing
 
-- **Code License**: All first-party Python modules, tests, and documentation in this repository are licensed under the [MIT License](LICENSE).
-- **Dataset Provenance (`Dataset .csv`)**: Provided as part of the **Cognifyz Technologies Machine Learning Internship Program (Task 1)** and derived from the public Zomato Restaurant dataset (`9,551` rows, `21` columns). Please refer to Cognifyz Technologies / original dataset terms for downstream commercial redistribution of the raw CSV.
+- **Code License (MIT)**: The [MIT License](LICENSE) in this repository applies **strictly to the first-party Python source code, tests, dashboard (`app.py`), and documentation**. It does **not** re-license `Dataset .csv`.
+- **Dataset Attribution & Usage Terms (`Dataset .csv`)**:
+  - **Source**: Distributed as `Dataset .csv` (`9,551` rows × `21` columns) by **Cognifyz Technologies** for the Machine Learning Internship Program (Task 1) and derived from the public **Zomato Restaurant Dataset**.
+  - **Ownership & Terms**: All original data copyrights, trademarks, and downstream usage terms belong to Zomato / the original dataset creators and Cognifyz Technologies. Use `Dataset .csv` strictly for educational, evaluation, and non-commercial portfolio purposes in accordance with the original provider's terms.

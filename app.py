@@ -25,6 +25,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 MODELS_DIR = PROJECT_ROOT / "models"
 REPORTS_DIR = PROJECT_ROOT / "reports"
 
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB limit for batch CSV uploads
+MAX_BATCH_ROWS = 5_000
+MAX_BATCH_COLUMNS = 50
+
 TRACK_CONFIGS: dict[str, dict[str, Any]] = {
     "Track B — Rated Restaurant Quality (LightGBM)": {
         "filename": "best_rated_pipeline.joblib",
@@ -43,7 +47,8 @@ TRACK_CONFIGS: dict[str, dict[str, Any]] = {
         "range_label": "1.8 – 4.9",
         "description": (
             "Designed for newly opening venues without historical `Votes`. "
-            "Predicts quality solely from location, cuisines, pricing, and operational attributes."
+            "Cold-start performance is strongest when some geographic context is represented in training; "
+            "predictions for entirely unseen cities are less reliable."
         ),
     },
     "Track A — Full Dataset Hurdle/Regime (XGBoost)": {
@@ -195,6 +200,8 @@ def load_reports() -> dict[str, Any]:
         ("track_b", "track_b_rated_metrics.csv"),
         ("track_c", "track_c_coldstart_metrics.csv"),
         ("track_a", "track_a_full_metrics.csv"),
+        ("geo_rated", "geo_cv_5fold_rated.csv"),
+        ("geo_rated_folds", "geo_cv_5fold_rated_folds.csv"),
         ("shap_b", "shap_importance_rated.csv"),
     ):
         p = REPORTS_DIR / fname
@@ -246,17 +253,32 @@ def _render_sidebar(
         .get(cfg["filename"], {})
         .get("sha256", "")
     )
-    st.sidebar.success("SHA-256 Manifest: Verified")
+    st.sidebar.success("SHA-256 Checksum Integrity: Verified")
     if manifest_sha:
-        st.sidebar.caption(f"Checksum: `{manifest_sha[:16]}...`")
+        st.sidebar.caption(f"Artifact SHA-256: `{manifest_sha[:16]}...` (integrity check only, not publisher signature)")
 
-    if compat["compatible"]:
+    if compat["critical_mismatches"]:
+        st.sidebar.error(f"Critical compatibility issues: {compat['critical_mismatches']}")
+    elif compat["strictly_compatible"]:
         st.sidebar.info(
-            f"Schema `{pipeline.metadata.get('artifact_schema_version', 'N/A')}` | "
+            f"Environment: Strictly compatible | Schema `{pipeline.metadata.get('artifact_schema_version', 'N/A')}` | "
             f"Model: `{pipeline.model_name}`"
         )
     else:
-        st.sidebar.warning(f"Compatibility notices: {compat['critical_mismatches']}")
+        st.sidebar.warning(
+            f"Compatible with {len(compat['warnings'])} version notice(s) | "
+            f"Schema `{pipeline.metadata.get('artifact_schema_version', 'N/A')}` | Model: `{pipeline.model_name}`"
+        )
+
+    with st.sidebar.expander("Environment Compatibility Details", expanded=bool(compat["warnings"])):
+        if compat["warnings"]:
+            for w in compat["warnings"]:
+                st.warning(w)
+        elif compat["critical_mismatches"]:
+            for c in compat["critical_mismatches"]:
+                st.error(c)
+        else:
+            st.write("All tracked core and model-specific package versions match the artifact build environment.")
 
     if pipeline.metadata:
         st.sidebar.metric(
@@ -426,6 +448,36 @@ def _render_single_prediction_tab(
         for w in warn_msgs:
             st.warning(w)
 
+    test_rmse = float(pipeline.metadata.get("frozen_test_rmse", 0.0)) if pipeline.metadata else 0.0
+    if test_rmse > 0:
+        st.caption(
+            f"This is an estimated rating. On the held-out test set, this model's typical prediction error, "
+            f"measured by aggregate RMSE, was approximately **{test_rmse:.3f}** rating points "
+            f"(aggregate RMSE is not an individual prediction confidence interval)."
+        )
+    if not cfg["requires_votes"]:
+        st.info(
+            "Cold-start note: Track C accuracy is strongest when geographic context (city/country) is "
+            "represented in training; predictions for entirely unseen cities are less reliable."
+        )
+
+
+def validate_batch_upload_limits(
+    df_batch: pd.DataFrame,
+    file_size_bytes: int | None = None,
+) -> str | None:
+    """Enforce application-level resource limits on uploaded CSV batches."""
+    if file_size_bytes is not None and file_size_bytes > MAX_UPLOAD_BYTES:
+        mb = file_size_bytes / (1024 * 1024)
+        return f"Uploaded file size ({mb:.2f} MB) exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit."
+    if df_batch.empty:
+        return "Uploaded CSV contains 0 rows."
+    if len(df_batch) > MAX_BATCH_ROWS:
+        return f"Uploaded CSV has {len(df_batch):,} rows, exceeding the maximum batch limit of {MAX_BATCH_ROWS:,} rows."
+    if df_batch.shape[1] > MAX_BATCH_COLUMNS:
+        return f"Uploaded CSV has {df_batch.shape[1]} columns, exceeding the maximum limit of {MAX_BATCH_COLUMNS} columns."
+    return None
+
 
 def _render_batch_prediction_tab(
     pipeline: RestaurantRatingPipeline,
@@ -433,8 +485,9 @@ def _render_batch_prediction_tab(
 ) -> None:
     st.subheader("Batch CSV Scoring & Drift Monitoring")
     st.write(
-        "Upload a CSV containing restaurant records matching the inference schema. "
-        "Predictions are validated via `validate_inference_dataframe()` and monitored against the training baseline."
+        f"Upload a CSV containing restaurant records matching the inference schema "
+        f"(limits: max **{MAX_UPLOAD_BYTES // (1024 * 1024)} MB**, **{MAX_BATCH_ROWS:,} rows**, **{MAX_BATCH_COLUMNS} columns**). "
+        "Predictions are validated via `validate_inference_dataframe()` and monitored in-session against the training baseline."
     )
 
     sample_df = pd.DataFrame(list(PRESET_RESTAURANTS.values()))
@@ -452,14 +505,21 @@ def _render_batch_prediction_tab(
     if uploaded is None:
         return
 
+    file_size = getattr(uploaded, "size", None)
+    if file_size is not None and file_size > MAX_UPLOAD_BYTES:
+        mb = file_size / (1024 * 1024)
+        st.error(f"Uploaded file size ({mb:.2f} MB) exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+        return
+
     try:
-        df_batch = pd.read_csv(uploaded)
+        df_batch = pd.read_csv(uploaded, nrows=MAX_BATCH_ROWS + 1)
     except Exception as exc:
         st.error(f"Could not parse uploaded CSV: {exc}")
         return
 
-    if df_batch.empty:
-        st.error("Uploaded CSV contains 0 rows.")
+    limit_err = validate_batch_upload_limits(df_batch, file_size_bytes=file_size)
+    if limit_err:
+        st.error(limit_err)
         return
 
     preds, report, warn_msgs, err_msg = _run_validated_prediction(pipeline, df_batch)
@@ -492,13 +552,22 @@ def _render_batch_prediction_tab(
                 st.info(w)
 
     st.dataframe(out_df.head(100), use_container_width=True)
-    st.download_button(
-        label="Download Scored Predictions CSV",
-        data=out_df.to_csv(index=False).encode("utf-8"),
-        file_name="predicted_restaurant_ratings.csv",
-        mime="text/csv",
-        type="primary",
-    )
+    dl_col1, dl_col2 = st.columns(2)
+    with dl_col1:
+        st.download_button(
+            label="Download Scored Predictions CSV",
+            data=out_df.to_csv(index=False).encode("utf-8"),
+            file_name="predicted_restaurant_ratings.csv",
+            mime="text/csv",
+            type="primary",
+        )
+    with dl_col2:
+        st.download_button(
+            label="Download Batch Drift Telemetry (JSON)",
+            data=json.dumps(report, indent=2).encode("utf-8"),
+            file_name="batch_monitoring_report.json",
+            mime="application/json",
+        )
 
 
 def _render_benchmarks_tab(reports: dict[str, Any]) -> None:
@@ -521,9 +590,38 @@ def _render_benchmarks_tab(reports: dict[str, Any]) -> None:
         chart_df = track_b[["model", "test_r2"]].set_index("model")
         st.bar_chart(chart_df, height=260)
 
+    track_c = reports.get("track_c")
+    if track_c is not None and not track_c.empty:
+        st.markdown("#### Track C — Pre-Launch Cold-Start Benchmark (No `Votes`)")
+        st.caption(
+            "Cold-start performance is strongest when some geographic context is represented in training; "
+            "predictions for entirely unseen cities are less reliable."
+        )
+        cols_c = [c for c in ["model", "val_rmse", "test_rmse", "test_mae", "test_r2", "train_sec"] if c in track_c.columns]
+        st.dataframe(track_c[cols_c].round(4), use_container_width=True, hide_index=True)
+
+    track_a = reports.get("track_a")
+    if track_a is not None and not track_a.empty:
+        st.markdown("#### Track A — Full-Dataset Benchmark (Includes `0.0` Unrated Regime)")
+        cols_a = [c for c in ["model", "val_rmse", "test_rmse", "test_mae", "test_r2", "rated_slice_rmse", "rated_slice_r2"] if c in track_a.columns]
+        st.dataframe(track_a[cols_a].round(4), use_container_width=True, hide_index=True)
+
+    geo_rated = reports.get("geo_rated")
+    if geo_rated is not None and not geo_rated.empty:
+        st.markdown("#### Geographic Holdout CV (5-Fold `GroupKFold` by Unseen Cities — Rated Only)")
+        st.caption(
+            "Note the substantial fold-to-fold variance across held-out city groups (R² std ≈ 0.158), "
+            "reflecting differences between major metro markets and smaller cities."
+        )
+        st.dataframe(geo_rated.round(4), use_container_width=True, hide_index=True)
+        geo_folds = reports.get("geo_rated_folds")
+        if geo_folds is not None and not geo_folds.empty:
+            with st.expander("View Fold-Level Geographic Holdout Results"):
+                st.dataframe(geo_folds.round(4), use_container_width=True, hide_index=True)
+
     shap_b = reports.get("shap_b")
     if shap_b is not None and not shap_b.empty:
-        st.markdown("#### Top 15 Feature Associations (SHAP `TreeExplainer`)")
+        st.markdown("#### Top 15 Feature Associations (SHAP `TreeExplainer` on LightGBM)")
         top15 = shap_b.head(15).copy()
         st.bar_chart(top15.set_index("feature")[["mean_abs_shap"]], height=300)
 
