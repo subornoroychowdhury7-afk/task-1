@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import warnings
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,10 @@ from src.preprocessing import clean_raw_dataset, load_raw_dataset, validate_raw_
 from src.train_evaluate import create_stratified_splits
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# Running a file under scripts/ puts that directory, not the repository root, on sys.path.
+# Add the project root so the src package imports reliably in local and CI execution.
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 ARTIFACTS = {
     "full": ("best_full_pipeline.joblib", False, True),
     "rated": ("best_rated_pipeline.joblib", True, True),
