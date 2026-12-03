@@ -877,9 +877,11 @@ def main() -> None:
         "importance_std": perm_b.importances_std,
     }).sort_values("importance_mean", ascending=False).head(25)
 
-    xgb_b = track_b["models"].get("XGBoost") or best_b_model
-    shap_b_df = compute_shap_summary(xgb_b, track_b["X_test"]).head(25)
-    print("\n=== TOP 20 SHAP FEATURE ASSOCIATIONS (Track B) ===")
+    # Explain the actual validation-selected Track B winner (LightGBM supports TreeExplainer)
+    shap_model = best_b_model if any(k in best_b_name for k in ("LightGBM", "XGBoost", "Random Forest")) else (track_b["models"].get("XGBoost") or best_b_model)
+    shap_model_name = best_b_name if shap_model is best_b_model else "XGBoost"
+    shap_b_df = compute_shap_summary(shap_model, track_b["X_test"]).head(25)
+    print(f"\n=== TOP 20 SHAP FEATURE ASSOCIATIONS (Track B — {shap_model_name}) ===")
     print(shap_b_df.head(20).round(4).to_string(index=False))
 
     # Freeze and save all evaluation reports BEFORE deployment retraining
@@ -968,6 +970,7 @@ def main() -> None:
         "best_full_model": best_a_name,
         "best_rated_model": best_b_name,
         "best_coldstart_model": best_c_name,
+        "shap_model_explained": shap_model_name,
         "group_sensitivity": grp_metrics,
         "repeated_group_kfold_rated_top": repeated_group_cv_b.iloc[0].to_dict(),
         "repeated_group_kfold_coldstart_top": repeated_group_cv_c.iloc[0].to_dict(),

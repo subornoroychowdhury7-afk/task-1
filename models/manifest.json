@@ -1,16 +1,16 @@
 {
-  "created_utc": "2026-12-03T05:54:57Z",
+  "created_utc": "2026-12-03T06:17:03Z",
   "artifact_schema_version": "2.0.0",
   "feature_schema_version": "2.0.0",
   "artifacts": {
     "best_full_pipeline.joblib": {
-      "sha256": "7980b36a4c2539d2661d35e801fb69cab6fd06806ab025063906eace07a5363d"
+      "sha256": "47d5e9a9d16c8a3695ec2573992982000e17c0301c78cf90fb8656a2631f9f23"
     },
     "best_rated_pipeline.joblib": {
-      "sha256": "596ff0145b9f51acc064af95cd3f01066db28e114fae42511c202b847e133837"
+      "sha256": "8e26e0ea942f31220714618ee955588b7fae56eb5368e2c0d088e7914d0f0f9b"
     },
     "best_coldstart_pipeline.joblib": {
-      "sha256": "1b2ca4f2192050b7229882bba9e496b9f209ddacff11e32b459d036a4c4ffbc1"
+      "sha256": "fd6f4db76f037230b2a6a4eec8bc8a0b18c26c16fd127b500c05d79023789ae4"
     }
   }
 }

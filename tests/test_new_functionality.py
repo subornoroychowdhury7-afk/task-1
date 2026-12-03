@@ -242,6 +242,34 @@ def test_monitoring_drift_detection():
     assert any("Categorical PSI drift on 'City'" in a for a in report_drifted["drift_alerts"])
     assert any("psi" in a.lower() for a in report_drifted["drift_alerts"])
 
+    # Constant reference distribution that shifts must NOT silently report PSI=0.0
+    const_df = train_df.copy()
+    const_df["Votes"] = 10
+    const_df["City"] = "OnlyCity"
+    const_baseline = build_reference_profile(const_df, np.full(len(const_df), 3.5))
+    shifted_df = test_df.copy()
+    shifted_df["Votes"] = 25
+    shifted_df["City"] = "DifferentCity"
+    const_report = monitor_inference_batch(shifted_df, np.full(len(shifted_df), 4.0), latency_ms=5.0, baseline=const_baseline)
+    assert const_report["numeric_inputs"]["Votes"]["psi"] is None
+    assert const_report["numeric_inputs"]["Votes"]["psi_status"] == "constant_reference_shifted"
+    assert const_report["categorical_inputs"]["City"]["psi"] is None
+    assert const_report["categorical_inputs"]["City"]["psi_status"] == "constant_reference_shifted"
+    assert any("constant_reference_shifted" in a for a in const_report["drift_alerts"])
+
+
+def test_clean_raw_dataset_normalizes_numeric_strings():
+    """Verify numeric strings validated by validate_raw_training_dataframe are coerced to numeric dtypes."""
+    df = _make_synthetic_df(10)
+    df["Aggregate rating"] = df["Aggregate rating"].astype(str)
+    df["Price range"] = df["Price range"].astype(str)
+    df["Votes"] = df["Votes"].astype(str)
+    validate_raw_training_dataframe(df, require_target=True)
+    clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
+    assert pd.api.types.is_float_dtype(clean_df["Aggregate rating"])
+    assert pd.api.types.is_integer_dtype(clean_df["Price range"])
+    assert pd.api.types.is_integer_dtype(clean_df["Votes"])
+
 
 def test_track_c_grouped_cv():
     """Test that Track C (no Votes) grouped CV runs correctly."""

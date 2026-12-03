@@ -340,6 +340,14 @@ def clean_raw_dataset(df: pd.DataFrame, drop_qa_rows: bool = True) -> tuple[pd.D
     if drop_qa_rows and qa_removed > 0:
         cleaned = cleaned.loc[~qa_mask].reset_index(drop=True)
 
+    # Normalize validated numeric columns so numeric strings are coerced cleanly
+    for int_col in ("Country Code", "Price range"):
+        cleaned[int_col] = pd.to_numeric(cleaned[int_col], errors="raise").astype(int)
+    if "Votes" in cleaned.columns:
+        cleaned["Votes"] = pd.to_numeric(cleaned["Votes"], errors="raise").astype(int)
+    if "Aggregate rating" in cleaned.columns:
+        cleaned["Aggregate rating"] = pd.to_numeric(cleaned["Aggregate rating"], errors="raise").astype(float)
+
     # Sentinel missing coordinates (0.0 or NaN in Longitude or Latitude)
     lon = pd.to_numeric(cleaned["Longitude"], errors="coerce")
     lat = pd.to_numeric(cleaned["Latitude"], errors="coerce")

@@ -13,6 +13,7 @@
   "best_full_model": "XGBoost",
   "best_rated_model": "LightGBM",
   "best_coldstart_model": "XGBoost",
+  "shap_model_explained": "LightGBM",
   "group_sensitivity": {
     "n_splits": 5,
     "group_test_rows_mean": 1909.2,

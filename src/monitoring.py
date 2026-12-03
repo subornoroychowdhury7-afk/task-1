@@ -20,45 +20,59 @@ PSI_BINS = 10
 PSI_ALERT_THRESHOLD = 0.2  # PSI > 0.2 indicates significant drift
 
 
-def _compute_psi(expected: np.ndarray, actual: np.ndarray, bins: int = PSI_BINS) -> float:
-    """Compute Population Stability Index between two numeric distributions using quantile bins."""
+def _compute_psi(expected: np.ndarray, actual: np.ndarray, bins: int = PSI_BINS) -> tuple[float | None, str]:
+    """Compute Population Stability Index between two numeric distributions using quantile bins.
+
+    Returns (psi_value, status). Never masks calculation failures or constant-reference shifts as 0.0.
+    """
     try:
         if len(expected) == 0 or len(actual) == 0:
-            return 0.0
+            return None, "empty_input"
         quantiles = np.percentile(expected, np.linspace(0, 100, bins + 1))
         quantiles = np.unique(quantiles)
         if len(quantiles) < 2:
-            return 0.0
+            if np.any(actual != quantiles[0]):
+                return None, "constant_reference_shifted"
+            return 0.0, "ok"
 
         edges = np.concatenate(([-np.inf], quantiles[1:-1], [np.inf]))
         expected_counts, _ = np.histogram(expected, bins=edges)
         actual_counts, _ = np.histogram(actual, bins=edges)
 
-        expected_pct = np.maximum(expected_counts / max(1, len(expected)), 1e-6)
-        actual_pct = np.maximum(actual_counts / max(1, len(actual)), 1e-6)
+        expected_pct = np.maximum(expected_counts / len(expected), 1e-6)
+        actual_pct = np.maximum(actual_counts / len(actual), 1e-6)
 
-        psi = np.sum((actual_pct - expected_pct) * np.log(actual_pct / expected_pct))
-        return float(psi)
-    except Exception:
-        return 0.0
+        psi = float(np.sum((actual_pct - expected_pct) * np.log(actual_pct / expected_pct)))
+        if not np.isfinite(psi):
+            return None, "non_finite_psi"
+        return psi, "ok"
+    except Exception as exc:
+        return None, f"error:{type(exc).__name__}"
 
 
-def _compute_categorical_psi(expected_props: dict[str, float], actual_props: dict[str, float]) -> float:
-    """Compute PSI for categorical variables from normalized category probability maps."""
+def _compute_categorical_psi(expected_props: dict[str, float], actual_props: dict[str, float]) -> tuple[float | None, str]:
+    """Compute PSI for categorical variables from normalized category probability maps.
+
+    Returns (psi_value, status). Never masks calculation failures or constant-reference shifts as 0.0.
+    """
     try:
-        all_cats = set(expected_props.keys()) | set(actual_props.keys())
-        if not all_cats:
-            return 0.0
+        if not expected_props or not actual_props:
+            return None, "empty_input"
+        if len(expected_props) == 1 and set(actual_props.keys()) != set(expected_props.keys()):
+            return None, "constant_reference_shifted"
 
+        all_cats = set(expected_props.keys()) | set(actual_props.keys())
         psi = 0.0
         for cat in all_cats:
             exp_pct = max(float(expected_props.get(cat, 0.0)), 1e-6)
             act_pct = max(float(actual_props.get(cat, 0.0)), 1e-6)
             psi += (act_pct - exp_pct) * np.log(act_pct / exp_pct)
 
-        return float(psi)
-    except Exception:
-        return 0.0
+        if not np.isfinite(psi):
+            return None, "non_finite_psi"
+        return float(psi), "ok"
+    except Exception as exc:
+        return None, f"error:{type(exc).__name__}"
 
 
 def build_reference_profile(
@@ -205,10 +219,13 @@ def monitor_inference_batch(
                     f"Missingness spike on '{col}': batch_rate={miss_rate:.2%} vs ref={ref.get('missing_or_sentinel_rate', 0.0):.2%}"
                 )
             # PSI for numeric
-            if col in ref_num_arrays and len(valid) > 0:
-                psi = _compute_psi(ref_num_arrays[col], valid)
+            if col in ref_num_arrays:
+                psi, psi_status = _compute_psi(ref_num_arrays[col], valid)
                 numeric_summary[col]["psi"] = psi
-                if psi >= psi_alert_threshold:
+                numeric_summary[col]["psi_status"] = psi_status
+                if psi is None:
+                    drift_alerts.append(f"Numeric PSI unavailable/shifted on '{col}' ({psi_status})")
+                elif psi >= psi_alert_threshold:
                     drift_alerts.append(
                         f"PSI drift on '{col}': PSI={psi:.3f} (threshold={psi_alert_threshold})"
                     )
@@ -233,9 +250,12 @@ def monitor_inference_batch(
             ref = ref_cat[col]
             ref_props = dict(zip(ref.get("categories", []), ref.get("proportions", [])))
             act_props = {str(k): float(v) for k, v in freq.items()}
-            psi = _compute_categorical_psi(ref_props, act_props)
+            psi, psi_status = _compute_categorical_psi(ref_props, act_props)
             categorical_summary[col]["psi"] = psi
-            if psi >= psi_alert_threshold:
+            categorical_summary[col]["psi_status"] = psi_status
+            if psi is None:
+                drift_alerts.append(f"Categorical PSI unavailable/shifted on '{col}' ({psi_status})")
+            elif psi >= psi_alert_threshold:
                 drift_alerts.append(
                     f"Categorical PSI drift on '{col}': PSI={psi:.3f} (threshold={psi_alert_threshold})"
                 )
@@ -257,10 +277,13 @@ def monitor_inference_batch(
                 f"Prediction drift: batch_mean={pred_summary['mean']:.3f} vs ref_mean={ref_pred['mean']:.3f} ({pred_z:.2f} std)"
             )
     
-    if len(ref_pred_array) > 0 and len(preds_arr) > 0:
-        pred_psi = _compute_psi(ref_pred_array, preds_arr)
+    if len(ref_pred_array) > 0:
+        pred_psi, pred_psi_status = _compute_psi(ref_pred_array, preds_arr)
         pred_summary["psi"] = pred_psi
-        if pred_psi >= psi_alert_threshold:
+        pred_summary["psi_status"] = pred_psi_status
+        if pred_psi is None:
+            drift_alerts.append(f"Prediction PSI unavailable/shifted ({pred_psi_status})")
+        elif pred_psi >= psi_alert_threshold:
             drift_alerts.append(
                 f"Prediction PSI drift: PSI={pred_psi:.3f} (threshold={psi_alert_threshold})"
             )
