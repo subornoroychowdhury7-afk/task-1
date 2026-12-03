@@ -24,3 +24,4 @@ dependencies:
       - torch>=2.4.0
       - tensorflow>=2.18.0
       - shap>=0.46.0
+      - streamlit>=1.40.0

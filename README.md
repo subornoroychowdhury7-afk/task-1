@@ -53,7 +53,7 @@ task-1/
 ├── requirements-inference.txt                 # Minimal portable inference dependencies (no TF/PyTorch/Jupyter)
 ├── requirements.txt                           # Core direct dependencies (NumPy, Pandas, SciPy, scikit-learn, joblib)
 ├── requirements-lock.txt                      # Windows (win_amd64, Py3.12) frozen snapshot (NOT cross-platform)
-├── environment.yml                            # Conda / Anaconda specification
+├── conda/environment.yml                      # Conda / Anaconda specification (kept out of root for fast Streamlit Cloud builds)
 ├── LICENSE                                    # MIT License for repository code
 ├── src/
 │   ├── __init__.py
@@ -88,7 +88,7 @@ pip install -r requirements-inference.txt
 pip install -e ".[boost,dl,explain,notebook,dev]"
 
 # Option B: Conda / Anaconda
-conda env create -f environment.yml
+conda env create -f conda/environment.yml
 conda activate cognifyz-task1-restaurant-ratings
 ```
 > **Note on `requirements.txt` vs `pyproject.toml`**: `requirements.txt` contains only core portable dependencies (`numpy`, `pandas`, `scipy`, `scikit-learn`, `joblib`). For full training, boosting, deep learning, SHAP, and notebook execution, install `.[boost,dl,explain,notebook,dev]` (or `.[all]`). `requirements-lock.txt` is a `uv pip compile` snapshot captured on **Windows (`win_amd64`, Python 3.12)** for exact Windows reproduction only.
@@ -138,7 +138,9 @@ print(predictions)
 ```
 For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the CLI entrypoint directly via `python -m src.inference`.
 
-### 6. Streamlit Web Dashboard (Local & Streamlit Community Cloud)
+### 6. Streamlit Web Dashboard (Live App & Local Run)
+- **Live App**: [https://task001.streamlit.app/](https://task001.streamlit.app/)
+
 Run the interactive dashboard locally on Windows/macOS/Linux:
 ```bash
 pip install -r requirements.txt
