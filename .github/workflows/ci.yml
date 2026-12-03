@@ -98,19 +98,18 @@ jobs:
 
       - name: Verify notebook outputs key results
         run: |
-          python -c "
-import json
-with open('executed_notebook.ipynb') as f:
-    nb = json.load(f)
-cells = [c for c in nb['cells'] if c['cell_type'] == 'code' and c.get('outputs')]
-print(f'Executed {len(cells)} code cells')
-# Check for key metrics in output
-output_text = str(cells)
-assert '0.66' in output_text or '0.67' in output_text, 'Track B R2 not found'
-assert '0.58' in output_text, 'Track C R2 not found'
-assert '0.96' in output_text, 'Track A R2 not found'
-print('Notebook execution verified key benchmarks present')
-"
+          python - <<'EOF'
+          import json
+          with open('executed_notebook.ipynb') as f:
+              nb = json.load(f)
+          cells = [c for c in nb['cells'] if c['cell_type'] == 'code' and c.get('outputs')]
+          print(f'Executed {len(cells)} code cells')
+          output_text = str(cells)
+          assert '0.66' in output_text or '0.67' in output_text, 'Track B R2 not found'
+          assert '0.58' in output_text, 'Track C R2 not found'
+          assert '0.96' in output_text, 'Track A R2 not found'
+          print('Notebook execution verified key benchmarks present')
+          EOF
 
   training-smoke-test:
     name: Training Smoke Test (Reduced Scale)
@@ -136,51 +135,43 @@ print('Notebook execution verified key benchmarks present')
 
       - name: Run reduced training pipeline (XGBoost on Track B)
         run: |
-          python -c "
-import numpy as np
-import pandas as pd
-from src.preprocessing import load_raw_dataset, clean_raw_dataset, RestaurantFeatureEngineer
-from src.train_evaluate import create_stratified_splits
-from src.models import HAS_XGBOOST
+          python - <<'EOF'
+          import numpy as np
+          import pandas as pd
+          from src.preprocessing import load_raw_dataset, clean_raw_dataset, RestaurantFeatureEngineer
+          from src.train_evaluate import create_stratified_splits
+          from src.models import HAS_XGBOOST
 
-if not HAS_XGBOOST:
-    raise RuntimeError('XGBoost is required for this training smoke test.')
+          if not HAS_XGBOOST:
+              raise RuntimeError('XGBoost is required for this training smoke test.')
 
-from xgboost import XGBRegressor
-from sklearn.metrics import mean_squared_error, r2_score
+          from xgboost import XGBRegressor
+          from sklearn.metrics import mean_squared_error, r2_score
 
-# Load and clean
-raw = load_raw_dataset('Dataset .csv')
-clean, _ = clean_raw_dataset(raw, drop_qa_rows=True)
+          raw = load_raw_dataset('Dataset .csv')
+          clean, _ = clean_raw_dataset(raw, drop_qa_rows=True)
+          df_train, df_val, df_test = create_stratified_splits(clean, random_state=42)
 
-# Create splits
-df_train, df_val, df_test = create_stratified_splits(clean, random_state=42)
+          df_train_b = df_train[df_train['Aggregate rating'] > 0].reset_index(drop=True)
+          df_val_b = df_val[df_val['Aggregate rating'] > 0].reset_index(drop=True)
 
-# Train only XGBoost on Track B (rated only) as smoke test
-df_train_b = df_train[df_train['Aggregate rating'] > 0].reset_index(drop=True)
-df_val_b = df_val[df_val['Aggregate rating'] > 0].reset_index(drop=True)
-df_test_b = df_test[df_test['Aggregate rating'] > 0].reset_index(drop=True)
+          df_train_b = df_train_b.sample(n=1000, random_state=42).reset_index(drop=True)
+          df_val_b = df_val_b.sample(n=200, random_state=42).reset_index(drop=True)
 
-# Limit to 1000 rows for speed
-df_train_b = df_train_b.sample(n=1000, random_state=42).reset_index(drop=True)
-df_val_b = df_val_b.sample(n=200, random_state=42).reset_index(drop=True)
+          fe = RestaurantFeatureEngineer(include_votes=True, random_state=42)
+          X_train = fe.fit_transform(df_train_b, df_train_b['Aggregate rating'])
+          X_val = fe.transform(df_val_b)
 
-# Feature engineer
-fe = RestaurantFeatureEngineer(include_votes=True, random_state=42)
-X_train = fe.fit_transform(df_train_b, df_train_b['Aggregate rating'])
-X_val = fe.transform(df_val_b)
-
-# Train XGBoost only
-model = XGBRegressor(
-    n_estimators=100, learning_rate=0.05, max_depth=5,
-    subsample=0.85, colsample_bytree=0.8, reg_alpha=0.5, reg_lambda=2.0,
-    min_child_weight=5, random_state=42, n_jobs=-1, early_stopping_rounds=20
-)
-model.fit(X_train, df_train_b['Aggregate rating'], eval_set=[(X_val, df_val_b['Aggregate rating'])], verbose=False)
-pred = model.predict(X_val)
-rmse = np.sqrt(mean_squared_error(df_val_b['Aggregate rating'], pred))
-r2 = r2_score(df_val_b['Aggregate rating'], pred)
-print(f'Smoke test XGBoost: RMSE={rmse:.4f}, R2={r2:.4f}')
-assert rmse < 1.0 and r2 > 0.0 and np.all(np.isfinite(pred)), 'Model performance sanity check failed'
-print('Training smoke test PASSED')
-"
+          model = XGBRegressor(
+              n_estimators=100, learning_rate=0.05, max_depth=5,
+              subsample=0.85, colsample_bytree=0.8, reg_alpha=0.5, reg_lambda=2.0,
+              min_child_weight=5, random_state=42, n_jobs=-1, early_stopping_rounds=20
+          )
+          model.fit(X_train, df_train_b['Aggregate rating'], eval_set=[(X_val, df_val_b['Aggregate rating'])], verbose=False)
+          pred = model.predict(X_val)
+          rmse = np.sqrt(mean_squared_error(df_val_b['Aggregate rating'], pred))
+          r2 = r2_score(df_val_b['Aggregate rating'], pred)
+          print(f'Smoke test XGBoost: RMSE={rmse:.4f}, R2={r2:.4f}')
+          assert rmse < 1.0 and r2 > 0.0 and np.all(np.isfinite(pred)), 'Model performance sanity check failed'
+          print('Training smoke test PASSED')
+          EOF

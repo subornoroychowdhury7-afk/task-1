@@ -87,17 +87,22 @@ def load_raw_dataset(csv_path: str | Path) -> pd.DataFrame:
 
 
 def normalize_restaurant_name(series: pd.Series) -> pd.Series:
-    """Normalize restaurant names (Unicode NFKC, casefold, punctuation/whitespace) as a brand-proxy group key."""
+    """Normalize restaurant names (Unicode NFKC, casefold, punctuation/whitespace) as a brand-proxy group key.
 
-    def _norm_one(val: Any) -> str:
+    Missing or punctuation-only names receive unique row-level keys so unrelated
+    unknown-name restaurants are never merged into a single artificial group.
+    """
+    out: list[str] = []
+    for pos, val in enumerate(series.tolist()):
         if pd.isna(val):
-            return "unknown restaurant"
+            out.append(f"__unknown_row_{pos}__")
+            continue
         s = unicodedata.normalize("NFKC", str(val)).casefold()
         s = re.sub(r"[^\w]+", " ", s, flags=re.UNICODE).replace("_", " ").strip()
         s = re.sub(r"\s+", " ", s)
-        return s if s else "unknown restaurant"
+        out.append(s if s else f"__unknown_row_{pos}__")
 
-    return series.map(_norm_one)
+    return pd.Series(out, index=series.index, dtype=object)
 
 
 def inspect_largest_restaurant_name_groups(df: pd.DataFrame, top_n: int = 10) -> list[dict[str, Any]]:

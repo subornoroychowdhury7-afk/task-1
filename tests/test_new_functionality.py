@@ -93,10 +93,28 @@ def test_repeated_group_kfold_cv_different_splits():
     test_sets_r1 = {frozenset(te.tolist()) for _, te in gkf_r1}
     assert test_sets_r0 != test_sets_r1, "Repeated GroupKFold repeats must produce distinct group partitions"
 
-    cv_result = run_repeated_group_kfold_cv(clean_df, include_votes=True, n_splits=5, n_repeats=3)
+    cv_result, fold_details = run_repeated_group_kfold_cv(
+        clean_df, include_votes=True, n_splits=5, n_repeats=3, return_fold_details=True
+    )
 
     assert not cv_result.empty
-    assert {"repeated_group_cv_rmse_mean", "repeated_group_cv_r2_mean"}.issubset(cv_result.columns)
+    assert {
+        "repeated_group_cv_rmse_mean",
+        "fold_dispersion_rmse_std",
+        "repeat_level_rmse_mean",
+        "repeat_level_rmse_std",
+        "repeated_group_cv_r2_mean",
+    }.issubset(cv_result.columns)
+    assert {
+        "repeat",
+        "fold",
+        "model",
+        "n_train_rows",
+        "n_test_rows",
+        "n_test_groups",
+        "test_rated_fraction",
+        "test_unrated_fraction",
+    }.issubset(fold_details.columns)
 
     cv_result2 = run_repeated_group_kfold_cv(clean_df, include_votes=True, n_splits=5, n_repeats=3)
     pd.testing.assert_frame_equal(cv_result.round(6), cv_result2.round(6))
@@ -267,7 +285,10 @@ def test_normalize_restaurant_name_unicode():
 
     unicode_series = pd.Series(["カフェ東京", "cafe tokyo", "CAFE TOKYO", "---", np.nan])
     unicode_norm = normalize_restaurant_name(unicode_series)
-    assert unicode_norm.tolist() == ["カフェ東京", "cafe tokyo", "cafe tokyo", "unknown restaurant", "unknown restaurant"]
+    assert unicode_norm.iloc[:3].tolist() == ["カフェ東京", "cafe tokyo", "cafe tokyo"]
+    assert unicode_norm.iloc[3] != unicode_norm.iloc[4]
+    assert unicode_norm.iloc[3].startswith("__unknown_row_")
+    assert unicode_norm.iloc[4].startswith("__unknown_row_")
 
 
 def test_empty_city_currency_normalization():

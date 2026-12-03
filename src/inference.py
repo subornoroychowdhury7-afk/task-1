@@ -114,10 +114,12 @@ def verify_artifact_checksum(
 ) -> dict[str, Any]:
     """Verify SHA-256 checksum BEFORE joblib.load() deserialization.
 
-    Trusted-Source Policy:
+    Integrity vs. Authenticity Policy:
     Joblib uses Python pickle serialization, which can execute arbitrary code when loading
-    untrusted files. Never load .joblib artifacts supplied by untrusted users. Verify artifact
-    checksums against `models/manifest.json` (or an explicit `expected_sha256`) prior to loading.
+    untrusted files. Checking against `models/manifest.json` provides checksum-based integrity
+    verification (confirming the artifact matches the manifest) rather than cryptographic proof
+    of publisher authenticity (which would require signing the manifest or storing its expected
+    hash in a separately trusted location).
     """
     actual_sha = compute_file_sha256(model_path)
 
