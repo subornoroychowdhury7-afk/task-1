@@ -23,7 +23,7 @@ All benchmarks use a strictly leakage-free stratified **70% / 15% / 15%** Train 
 2. **Why Track C (`R² = 0.5804`) Matters for New Openings**: `Votes` accrues only *after* customer engagement and cannot be assumed for a newly opening restaurant. Track C evaluates cold-start predictive accuracy solely from geography, cuisines, currency-normalized pricing, and operational attributes.
 3. **Why Brand-Grouped `GroupKFold` (`0.6195`) and Geographic Holdout CV (`0.4068`) Complement Row-Level CV (`0.6621`)**: Row-level CV can place outlets from the same restaurant chain in both training and validation folds. Shuffled repeated `GroupKFold` (`3 × 5` folds; note that the 3 repeats reuse the same dataset/groups rather than being 15 independent experiments, so both repeat-level `std` and fold-level dispersion plus per-fold audit logs `*_folds.csv` are saved) and `GroupShuffleSplit` by Unicode-normalized `Restaurant Name` strictly hold out entire restaurant-name groups for both **Track B** and **Track C** (`0.5275 ± 0.0293`). Separately, **Geographic Holdout CV** (`GroupKFold` by `(Country Code, City)`) evaluates generalization to entirely unseen cities—distinct from city/country cluster bootstrap CIs (`geo_cluster_*`), which estimate geographic cluster uncertainty on the row-split test set.
    > **Important Limitation**: `Restaurant Name` is used as a *proxy* for real-world brand/chain identity because the dataset lacks an explicit chain identifier. Two unrelated restaurants may share a generic name (e.g., "Cafe Delhi"), and a single chain may use different naming conventions across outlets. Results labeled "unseen-brand generalization" should be interpreted as "unseen-restaurant-name-group generalization."
-4. **Metric Scope**: Conventional Adjusted $R^2$ is computed strictly for linear models (`LinearRegression`, `RidgeCV`), while nonlinear models are compared using RMSE, MAE, $R^2$, row + brand-cluster 95% bootstrap CIs, and 5-fold row + group cross-validation.
+4. **Metric Scope & Uncertainty Clarification**: Conventional Adjusted $R^2$ is computed strictly for linear models (`LinearRegression`, `RidgeCV`), while nonlinear models are compared using RMSE, MAE, $R^2$, 5-fold row + restaurant-name-group cross-validation, and 95% bootstrap CIs. Note the distinction between **row-level bootstrap 95% CIs** (which assume independent rows) and **restaurant-name-cluster** / **geographic-cluster** bootstrap 95% CIs (which account for within-chain or within-city correlation); neither is a guaranteed prediction interval for an individual restaurant.
 
 ---
 
@@ -52,6 +52,7 @@ task-1/
 ├── pyproject.toml                             # Packaging metadata & optional extras (inference, boost, dl, dev)
 ├── requirements-inference.txt                 # Minimal portable inference dependencies (no TF/PyTorch/Jupyter)
 ├── requirements-inference-linux.lock          # Pinned Linux (x86_64, Py3.12) inference lockfile via uv
+├── requirements-app-linux.lock                # Pinned Linux (x86_64, Py3.12) Streamlit runtime lockfile via uv
 ├── requirements.txt                           # Runtime dependencies for Streamlit Cloud & portable tabular inference
 ├── requirements-lock.txt                      # Windows (win_amd64, Py3.12) frozen snapshot (NOT cross-platform)
 ├── conda/environment.yml                      # Conda / Anaconda specification (kept out of root for fast Streamlit Cloud builds)
@@ -94,8 +95,9 @@ conda activate cognifyz-task1-restaurant-ratings
 ```
 > **Dependency Strategy (`requirements-inference-linux.lock` vs `requirements-lock.txt` vs `requirements.txt`)**:
 > - **`requirements-inference-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) lockfile generated via `uv pip compile` and enforced in the Python 3.12 Linux inference CI job for reproducible container/server installs.
+> - **`requirements-app-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) Streamlit runtime lockfile generated via `uv pip compile` and enforced in the `streamlit-app-linux` CI job.
 > - **`requirements-lock.txt`**: Platform-specific `uv pip compile` snapshot captured on **Windows (`win_amd64`, Python 3.12)** for exact Windows full-environment reproduction only.
-> - **`requirements.txt`**: Portable runtime dependency specification consumed automatically by Streamlit Community Cloud (`app.py`).
+> - **`requirements.txt`**: Portable lower-bounded runtime specification consumed automatically by Streamlit Community Cloud (`app.py`).
 > - **`pyproject.toml` extras**: Use `pip install -e ".[boost,dl,explain,notebook,dev,app]"` for full training, notebook execution, and development across Linux, macOS, Windows, and Colab.
 
 ### 3. Run Automated Tests

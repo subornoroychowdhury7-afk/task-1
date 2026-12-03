@@ -6,8 +6,12 @@ integrity verification (`models/manifest.json`), and lightweight drift monitorin
 
 from __future__ import annotations
 
+import csv
+import io
 import json
+import logging
 import warnings
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +24,8 @@ from src.inference import (
     load_pipeline,
     rating_tier_from_score,
 )
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 MODELS_DIR = PROJECT_ROOT / "models"
@@ -57,7 +63,9 @@ TRACK_CONFIGS: dict[str, dict[str, Any]] = {
         "requires_votes": True,
         "range_label": "0.0 – 4.9",
         "description": (
-            "Full-dataset model covering both unrated venues (0.0 when Votes <= 3) and rated venues (1.8 – 4.9)."
+            "Track A predicts the dataset's full rating regime, including unrated restaurants "
+            "(0.0 when Votes <= 3). Its high R² reflects separating unrated vs. rated venues and "
+            "should not be interpreted as equivalent to rated-restaurant quality prediction (Track B)."
         ),
     },
 }
@@ -227,6 +235,14 @@ def _run_validated_prediction(
         return preds, report, captured_warnings, None
     except (ValueError, RuntimeError, TypeError) as exc:
         return None, None, captured_warnings, str(exc)
+    except Exception:
+        logger.exception("Unexpected failure during validated pipeline prediction")
+        return (
+            None,
+            None,
+            captured_warnings,
+            "An unexpected error occurred during prediction. Please verify your input data and try again.",
+        )
 
 
 def _render_sidebar(
@@ -462,6 +478,48 @@ def _render_single_prediction_tab(
         )
 
 
+def validate_raw_csv_headers(raw_bytes: bytes) -> str | None:
+    """Validate raw CSV header row before pandas.read_csv() renames duplicates (e.g. City.1)."""
+    if not raw_bytes:
+        return "Uploaded CSV file is empty."
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = raw_bytes.decode("latin-1")
+        except Exception:
+            return "Could not decode uploaded CSV text encoding."
+    first_non_empty = ""
+    for line in text.splitlines():
+        if line.strip():
+            first_non_empty = line
+            break
+    if not first_non_empty:
+        return "Uploaded CSV file contains no header row."
+    headers = [h.strip() for h in next(csv.reader(io.StringIO(first_non_empty)))]
+    if not headers:
+        return "Uploaded CSV file contains no columns."
+    if len(headers) > MAX_BATCH_COLUMNS:
+        return f"Uploaded CSV has {len(headers)} columns, exceeding the maximum limit of {MAX_BATCH_COLUMNS} columns."
+    counts = Counter(headers)
+    dups = [col for col, cnt in counts.items() if cnt > 1]
+    if dups:
+        return f"Uploaded CSV contains duplicate column header(s): {dups}. Please remove duplicate columns before uploading."
+    return None
+
+
+def sanitize_csv_export_df(df: pd.DataFrame) -> pd.DataFrame:
+    """Escape formula-leading strings (=, +, -, @, tab, CR) on a copy before CSV export."""
+    exported = df.copy()
+    formula_prefixes = ("=", "+", "-", "@", "\t", "\r")
+    for col in exported.columns:
+        if pd.api.types.is_object_dtype(exported[col]) or pd.api.types.is_string_dtype(exported[col]):
+            exported[col] = exported[col].map(
+                lambda v: (f"'{v}" if isinstance(v, str) and v.lstrip().startswith(formula_prefixes) else v)
+            )
+    return exported
+
+
 def validate_batch_upload_limits(
     df_batch: pd.DataFrame,
     file_size_bytes: int | None = None,
@@ -511,8 +569,19 @@ def _render_batch_prediction_tab(
         st.error(f"Uploaded file size ({mb:.2f} MB) exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
         return
 
+    raw_bytes = uploaded.getvalue()
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        mb = len(raw_bytes) / (1024 * 1024)
+        st.error(f"Uploaded file size ({mb:.2f} MB) exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+        return
+
+    header_err = validate_raw_csv_headers(raw_bytes)
+    if header_err:
+        st.error(header_err)
+        return
+
     try:
-        df_batch = pd.read_csv(uploaded, nrows=MAX_BATCH_ROWS + 1)
+        df_batch = pd.read_csv(io.BytesIO(raw_bytes), nrows=MAX_BATCH_ROWS + 1)
     except Exception as exc:
         st.error(f"Could not parse uploaded CSV: {exc}")
         return
@@ -554,9 +623,10 @@ def _render_batch_prediction_tab(
     st.dataframe(out_df.head(100), use_container_width=True)
     dl_col1, dl_col2 = st.columns(2)
     with dl_col1:
+        safe_export_df = sanitize_csv_export_df(out_df)
         st.download_button(
             label="Download Scored Predictions CSV",
-            data=out_df.to_csv(index=False).encode("utf-8"),
+            data=safe_export_df.to_csv(index=False).encode("utf-8"),
             file_name="predicted_restaurant_ratings.csv",
             mime="text/csv",
             type="primary",
@@ -603,6 +673,10 @@ def _render_benchmarks_tab(reports: dict[str, Any]) -> None:
     track_a = reports.get("track_a")
     if track_a is not None and not track_a.empty:
         st.markdown("#### Track A — Full-Dataset Benchmark (Includes `0.0` Unrated Regime)")
+        st.caption(
+            "Track A predicts the dataset's full rating regime, including unrated restaurants (`Votes <= 3` -> `0.0`). "
+            "Its high R² should not be interpreted as equivalent to rated-restaurant quality prediction (Track B)."
+        )
         cols_a = [c for c in ["model", "val_rmse", "test_rmse", "test_mae", "test_r2", "rated_slice_rmse", "rated_slice_r2"] if c in track_a.columns]
         st.dataframe(track_a[cols_a].round(4), use_container_width=True, hide_index=True)
 

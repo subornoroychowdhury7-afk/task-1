@@ -153,3 +153,75 @@ def test_sidebar_renders_compatibility_and_integrity_status():
     )
     assert "SHA-256 Checksum Integrity: Verified" in sidebar_text
     assert "integrity check only" in sidebar_text
+
+
+def test_batch_csv_upload_ui_formula_sanitization_and_duplicate_headers():
+    """Simulate real Streamlit file_uploader interactions: valid CSV, formula sanitization, duplicate headers, empty & invalid schema."""
+    from app import _run_validated_prediction, sanitize_csv_export_df, validate_raw_csv_headers
+
+    # 1. End-to-end UI upload of valid batch with formula-injection strings & drift trigger
+    rows = [_sample_row(with_votes=True) for _ in range(25)]
+    rows[0]["Restaurant Name"] = "=HYPERLINK(\"http://evil.example\",\"Click\")"
+    rows[1]["Address"] = "+SUM(1,1)"
+    rows[2]["Locality"] = "-cmd"
+    rows[3]["Cuisines"] = "@evil"
+    for r in rows:
+        r["Votes"] = 99999
+        r["City"] = "CompletelyUnseenCity"
+    csv_bytes = pd.DataFrame(rows).to_csv(index=False).encode("utf-8")
+
+    at = AppTest.from_file(str(APP_PATH), default_timeout=45)
+    at.run()
+    assert not at.exception
+
+    at.file_uploader[0].upload("batch_test.csv", csv_bytes, "text/csv").run()
+    assert not at.exception
+    metric_labels = [m.label for m in at.metric]
+    assert "Rows Scored" in metric_labels
+    assert "Drift Alerts" in metric_labels
+    warning_text = " ".join(w.value for w in at.warning)
+    assert "drift" in warning_text.lower() or "psi" in warning_text.lower()
+
+    # Verify sanitize_csv_export_df escapes formula-leading text cells without mutating input or numeric cols
+    df_orig = pd.DataFrame(rows)
+    df_safe = sanitize_csv_export_df(df_orig)
+    assert df_orig.loc[0, "Restaurant Name"].startswith("=")
+    assert df_safe.loc[0, "Restaurant Name"].startswith("'=")
+    assert df_safe.loc[1, "Address"].startswith("'+")
+    assert df_safe.loc[2, "Locality"].startswith("'-")
+    assert df_safe.loc[3, "Cuisines"].startswith("'@")
+    assert pd.api.types.is_float_dtype(df_safe["Longitude"])
+
+    # 2. Duplicate CSV headers rejected before pandas renames to City.1
+    dup_csv = b"Restaurant Name,City,City,Country Code\nA,Delhi,Mumbai,1\n"
+    assert "duplicate column header(s): ['City']" in (validate_raw_csv_headers(dup_csv) or "")
+    at_dup = AppTest.from_file(str(APP_PATH), default_timeout=45)
+    at_dup.run()
+    at_dup.file_uploader[0].upload("dup.csv", dup_csv, "text/csv").run()
+    assert not at_dup.exception
+    assert any("duplicate column header" in e.value.lower() for e in at_dup.error)
+
+    # 3. Empty CSV rejected via UI
+    at_empty = AppTest.from_file(str(APP_PATH), default_timeout=45)
+    at_empty.run()
+    at_empty.file_uploader[0].upload("empty.csv", b"", "text/csv").run()
+    assert not at_empty.exception
+    assert any("empty" in e.value.lower() for e in at_empty.error)
+
+    # 4. Invalid schema CSV rejected via UI
+    bad_schema_csv = b"foo,bar\n1,2\n"
+    at_bad = AppTest.from_file(str(APP_PATH), default_timeout=45)
+    at_bad.run()
+    at_bad.file_uploader[0].upload("bad_schema.csv", bad_schema_csv, "text/csv").run()
+    assert not at_bad.exception
+    assert any("batch validation error" in e.value.lower() for e in at_bad.error)
+
+    # 5. Generic exception fallback hides internal details
+    class _BrokenPipeline:
+        def predict_and_monitor(self, df, warn_unseen=True):
+            raise KeyError("internal_secret_column_key")
+
+    preds, rep, _, err_msg = _run_validated_prediction(_BrokenPipeline(), pd.DataFrame([_sample_row()]))
+    assert preds is None and rep is None
+    assert err_msg == "An unexpected error occurred during prediction. Please verify your input data and try again."
+    assert "internal_secret_column_key" not in err_msg
