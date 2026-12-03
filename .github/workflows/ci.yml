@@ -52,6 +52,18 @@ jobs:
           python -m src.inference --model models/best_full_pipeline.joblib
           python -m src.inference --model models/best_coldstart_pipeline.joblib
 
+      - name: Independently evaluate all saved artifacts on the original held-out test split
+        if: matrix.python-version == '3.12'
+        run: python scripts/verify_saved_models.py
+
+      - name: Upload saved-model verification report
+        if: always() && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v4
+        with:
+          name: saved-model-verification
+          path: reports/verification/
+          if-no-files-found: warn
+
   streamlit-app-linux:
     name: Linux Streamlit App & Cloud Dependencies Verification
     runs-on: ubuntu-latest
