@@ -36,10 +36,11 @@ jobs:
           python -c "import src.preprocessing, src.models, src.inference, src.train_evaluate; print('Available frameworks:', src.models.get_available_frameworks())"
 
       - name: Run automated pytest suite
-        run: pytest -v tests/test_pipeline.py
+        run: pytest -v tests/
 
-      - name: Smoke test saved pipeline inference CLI on Linux
+      - name: Smoke test saved pipeline inference CLI on Linux & verify manifest
         run: |
+          python -c "from pathlib import Path; from src.inference import load_pipeline; [load_pipeline(Path('models') / name, require_trusted_manifest=True, strict_compatibility=False) for name in ('best_rated_pipeline.joblib', 'best_full_pipeline.joblib', 'best_coldstart_pipeline.joblib')]; print('Manifest checksums verified for all 3 artifacts')"
           python -m src.inference --model models/best_rated_pipeline.joblib
           python -m src.inference --model models/best_full_pipeline.joblib
           python -m src.inference --model models/best_coldstart_pipeline.joblib
@@ -67,7 +68,7 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
 
       - name: Run full test suite including PyTorch determinism checks
-        run: pytest -v tests/test_pipeline.py
+        run: pytest -v tests/
 
   notebook-execution:
     name: Full Notebook Execution (Weekly / Manual)
@@ -84,20 +85,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
-          cache-dependency-path: "requirements.txt"
+          cache-dependency-path: "pyproject.toml"
 
-      - name: Install full training dependencies
+      - name: Install full training dependencies (with all extras)
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-
-      - name: Install Jupyter and nbconvert
-        run: pip install jupyter nbconvert
+          pip install -e ".[boost,dl,explain,notebook,dev]"
 
       - name: Execute notebook headless
         run: |
-          cd /home/runner/work/task-1/task-1
           jupyter nbconvert --to notebook --execute Task1_Predict_Restaurant_Ratings.ipynb --output executed_notebook.ipynb --ExecutePreprocessor.timeout=600 --ExecutePreprocessor.kernel_name=python3
 
       - name: Verify notebook outputs key results
@@ -131,22 +127,27 @@ print('Notebook execution verified key benchmarks present')
         with:
           python-version: "3.12"
           cache: "pip"
-          cache-dependency-path: "requirements.txt"
+          cache-dependency-path: "pyproject.toml"
 
-      - name: Install full training dependencies
+      - name: Install full training dependencies (with all extras)
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[boost,dl,explain,notebook,dev]"
 
-      - name: Run reduced training pipeline (2 models, 1 track)
+      - name: Run reduced training pipeline (XGBoost on Track B)
         run: |
           python -c "
 import numpy as np
 import pandas as pd
 from src.preprocessing import load_raw_dataset, clean_raw_dataset, RestaurantFeatureEngineer
-from src.train_evaluate import create_stratified_splits, run_benchmark_on_splits
-from src.models import build_model_zoo, HAS_XGBOOST, HAS_LIGHTGBM
+from src.train_evaluate import create_stratified_splits
+from src.models import HAS_XGBOOST
+
+if not HAS_XGBOOST:
+    raise RuntimeError('XGBoost is required for this training smoke test.')
+
+from xgboost import XGBRegressor
+from sklearn.metrics import mean_squared_error, r2_score
 
 # Load and clean
 raw = load_raw_dataset('Dataset .csv')
@@ -170,21 +171,16 @@ X_train = fe.fit_transform(df_train_b, df_train_b['Aggregate rating'])
 X_val = fe.transform(df_val_b)
 
 # Train XGBoost only
-if HAS_XGBOOST:
-    from xgboost import XGBRegressor
-    model = XGBRegressor(
-        n_estimators=100, learning_rate=0.05, max_depth=5,
-        subsample=0.85, colsample_bytree=0.8, reg_alpha=0.5, reg_lambda=2.0,
-        min_child_weight=5, random_state=42, n_jobs=-1, early_stopping_rounds=20
-    )
-    model.fit(X_train, df_train_b['Aggregate rating'], eval_set=[(X_val, df_val_b['Aggregate rating'])], verbose=False)
-    pred = model.predict(X_val)
-    from sklearn.metrics import mean_squared_error, r2_score
-    rmse = np.sqrt(mean_squared_error(df_val_b['Aggregate rating'], pred))
-    r2 = r2_score(df_val_b['Aggregate rating'], pred)
-    print(f'Smoke test XGBoost: RMSE={rmse:.4f}, R2={r2:.4f}')
-    assert rmse < 1.0 and r2 > 0.0, 'Model performance sanity check failed'
-    print('Training smoke test PASSED')
-else:
-    print('XGBoost not available, skipping smoke test')
+model = XGBRegressor(
+    n_estimators=100, learning_rate=0.05, max_depth=5,
+    subsample=0.85, colsample_bytree=0.8, reg_alpha=0.5, reg_lambda=2.0,
+    min_child_weight=5, random_state=42, n_jobs=-1, early_stopping_rounds=20
+)
+model.fit(X_train, df_train_b['Aggregate rating'], eval_set=[(X_val, df_val_b['Aggregate rating'])], verbose=False)
+pred = model.predict(X_val)
+rmse = np.sqrt(mean_squared_error(df_val_b['Aggregate rating'], pred))
+r2 = r2_score(df_val_b['Aggregate rating'], pred)
+print(f'Smoke test XGBoost: RMSE={rmse:.4f}, R2={r2:.4f}')
+assert rmse < 1.0 and r2 > 0.0 and np.all(np.isfinite(pred)), 'Model performance sanity check failed'
+print('Training smoke test PASSED')
 "

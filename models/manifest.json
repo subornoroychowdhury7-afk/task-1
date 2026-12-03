@@ -1,0 +1,16 @@
+{
+  "created_utc": "2026-12-03T05:04:06Z",
+  "artifact_schema_version": "2.0.0",
+  "feature_schema_version": "2.0.0",
+  "artifacts": {
+    "best_full_pipeline.joblib": {
+      "sha256": "8254154fac199014c9635615291d596c0477ec1a6f03fc01e32e9a851f69611e"
+    },
+    "best_rated_pipeline.joblib": {
+      "sha256": "f25a34aa6764a7be6a9bba5766cd81ce71c0918c58d1d256185ef885f130db8c"
+    },
+    "best_coldstart_pipeline.joblib": {
+      "sha256": "437d2096b16d092a1f20b57b07abfe41a686b1362d985dbe869811cfcdce5a82"
+    }
+  }
+}

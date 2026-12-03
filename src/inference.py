@@ -364,15 +364,16 @@ class RestaurantRatingPipeline:
 
         art_schema = self.metadata.get("artifact_schema_version") or artifact_env.get("artifact_schema_version")
         if art_schema is None:
-            warnings_list.append("Artifact lacks explicit 'artifact_schema_version' metadata (legacy artifact).")
-            minor_mismatches.append("Missing artifact_schema_version metadata.")
+            critical_list.append("Artifact lacks required 'artifact_schema_version' metadata.")
         elif art_schema != ARTIFACT_SCHEMA_VERSION:
             critical_list.append(
                 f"Artifact schema version {art_schema!r} != runtime {ARTIFACT_SCHEMA_VERSION!r}."
             )
 
         feat_schema = self.metadata.get("feature_schema_version") or artifact_env.get("feature_schema_version")
-        if feat_schema is not None and feat_schema != FEATURE_SCHEMA_VERSION:
+        if feat_schema is None:
+            critical_list.append("Artifact lacks required 'feature_schema_version' metadata.")
+        elif feat_schema != FEATURE_SCHEMA_VERSION:
             critical_list.append(
                 f"Feature schema version {feat_schema!r} != runtime {FEATURE_SCHEMA_VERSION!r}."
             )
@@ -383,16 +384,26 @@ class RestaurantRatingPipeline:
             expected_fp = self.metadata.get("feature_schema_fingerprint")
             actual_fp = compute_feature_schema_fingerprint(self.feature_engineer.feature_names_out_)
             if expected_fp is None:
-                warnings_list.append("Artifact lacks 'feature_schema_fingerprint' metadata.")
-                minor_mismatches.append("Missing feature_schema_fingerprint metadata.")
+                critical_list.append("Artifact lacks required 'feature_schema_fingerprint' metadata.")
             elif expected_fp != actual_fp:
                 critical_list.append(
                     f"Feature schema fingerprint mismatch: expected {expected_fp[:12]}, got {actual_fp[:12]}."
                 )
 
+        art_model_cls = artifact_env.get("model_class")
+        run_model_cls = type(self.model).__name__
+        if art_model_cls is None:
+            critical_list.append("Artifact metadata missing required 'model_class'.")
+        elif art_model_cls != run_model_cls:
+            critical_list.append(
+                f"Model class mismatch: artifact={art_model_cls!r}, runtime={run_model_cls!r}."
+            )
+
         art_py = artifact_env.get("python_version")
         run_py = runtime_env["python_version"]
-        if art_py and art_py != run_py:
+        if art_py is None:
+            critical_list.append("Artifact metadata missing required 'python_version'.")
+        elif art_py != run_py:
             msg = f"Artifact built on Python {art_py}, running on Python {run_py}."
             warnings_list.append(msg)
             minor_mismatches.append(msg)
@@ -413,6 +424,7 @@ class RestaurantRatingPipeline:
 
         for pkg in check_pkgs:
             if pkg not in art_pkgs:
+                critical_list.append(f"Artifact metadata missing required package version for '{pkg}'.")
                 continue
             if pkg not in run_pkgs:
                 critical_list.append(f"Required model library '{pkg}' (built with {art_pkgs[pkg]}) is not installed.")

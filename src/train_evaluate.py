@@ -43,6 +43,7 @@ from src.preprocessing import (
     make_stratified_bins,
     validate_raw_training_dataframe,
     _country_city_keys,
+    normalize_restaurant_name,
 )
 
 warnings.filterwarnings("ignore", category=UserWarning, module="sklearn")
@@ -157,7 +158,7 @@ def run_benchmark_on_splits(
             pred_test,
             n_boot=1000,
             seed=random_state,
-            groups=df_test["Restaurant Name"],
+            groups=normalize_restaurant_name(df_test["Restaurant Name"]),
         )
         # City/Country cluster bootstrap for geographic generalization
         cc_city_groups = _country_city_keys(df_test)
@@ -304,11 +305,11 @@ def run_group_cv_by_brand(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> pd.DataFrame:
-    """Run leakage-free 5-fold GroupKFold CV grouped by Restaurant Name to measure unseen-brand generalization."""
+    """Run leakage-free 5-fold GroupKFold CV grouped by normalized Restaurant Name to measure unseen-brand generalization."""
     y = df_clean["Aggregate rating"].to_numpy(dtype=float)
     is_bimodal = (y == 0).any()
-    groups = df_clean["Restaurant Name"].astype(str)
-    gkf = GroupKFold(n_splits=n_splits)
+    groups = normalize_restaurant_name(df_clean["Restaurant Name"])
+    gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
 
     cv_records = []
     for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
@@ -352,16 +353,18 @@ def run_repeated_group_kfold_cv(
 ) -> pd.DataFrame:
     """Run repeated GroupKFold CV grouped by Restaurant Name to eliminate single-split variance.
 
-    Unlike GroupShuffleSplit which randomly splits, GroupKFold ensures each group appears
-    in the test set exactly once per repeat, providing more stable generalization estimates.
+    Unlike GroupShuffleSplit which randomly splits, GroupKFold with shuffle=True ensures
+    each group appears in the test set exactly once per repeat with different partitions
+    across repeats, providing genuinely independent group splits.
     """
     y = df_clean["Aggregate rating"].to_numpy(dtype=float)
     is_bimodal = (y == 0).any()
-    groups = df_clean["Restaurant Name"].astype(str)
+    # Use normalized restaurant name as brand-proxy group key
+    groups = normalize_restaurant_name(df_clean["Restaurant Name"])
 
     cv_records = []
     for repeat in range(n_repeats):
-        gkf = GroupKFold(n_splits=n_splits)
+        gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state + repeat)
         for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
             df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
             df_te = df_clean.iloc[te_idx].reset_index(drop=True)
@@ -406,12 +409,13 @@ def run_chain_group_sensitivity(
     n_splits: int = 5,
     random_state: int = 42,
 ) -> dict[str, float | int]:
-    """Verify generalization to completely unseen restaurant brands via repeated GroupShuffleSplit on Restaurant Name."""
+    """Verify generalization to completely unseen restaurant brands via repeated GroupShuffleSplit on normalized Restaurant Name."""
     gss = GroupShuffleSplit(n_splits=n_splits, test_size=0.20, random_state=random_state)
     all_rmse, all_r2, rated_rmse, rated_r2, test_rows = [], [], [], [], []
+    groups = normalize_restaurant_name(df_clean["Restaurant Name"])
 
     for split_idx, (tr_idx, te_idx) in enumerate(
-        gss.split(df_clean, df_clean["Aggregate rating"], groups=df_clean["Restaurant Name"])
+        gss.split(df_clean, df_clean["Aggregate rating"], groups=groups)
     ):
         df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
         df_te = df_clean.iloc[te_idx].reset_index(drop=True)
@@ -461,6 +465,56 @@ def run_chain_group_sensitivity(
         "group_rated_r2_mean": float(np.mean(rated_r2)),
         "group_rated_r2_std": float(np.std(rated_r2)),
     }
+
+
+def run_geographic_holdout_cv(
+    df_clean: pd.DataFrame,
+    include_votes: bool = True,
+    n_splits: int = 5,
+    random_state: int = 42,
+) -> pd.DataFrame:
+    """Run GroupKFold CV grouped by (Country Code, City) to measure unseen-city generalization.
+
+    This evaluates whether the model can predict ratings for entirely new cities,
+    with preprocessing fitted only on training cities.
+    """
+    from src.preprocessing import _country_city_keys
+    y = df_clean["Aggregate rating"].to_numpy(dtype=float)
+    is_bimodal = (y == 0).any()
+    groups = _country_city_keys(df_clean)
+    gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+
+    cv_records = []
+    for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
+        df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
+        df_te = df_clean.iloc[te_idx].reset_index(drop=True)
+        y_tr = df_tr["Aggregate rating"].to_numpy(dtype=float)
+        y_te = df_te["Aggregate rating"].to_numpy(dtype=float)
+
+        fe = RestaurantFeatureEngineer(include_votes=include_votes, random_state=random_state + fold)
+        X_tr = fe.fit_transform(df_tr, y_tr)
+        X_te = fe.transform(df_te)
+
+        candidates = _build_cv_candidates(random_state=random_state + fold)
+        clip_lo = 0.0 if is_bimodal else 1.8
+        for name, mdl in candidates.items():
+            mdl.fit(X_tr, y_tr)
+            pred = np.clip(mdl.predict(X_te), clip_lo, 4.9)
+            m = compute_regression_metrics(y_te, pred)
+            cv_records.append({"fold": fold, "model": name, "rmse": m["rmse"], "mae": m["mae"], "r2": m["r2"]})
+
+    cv_df = pd.DataFrame(cv_records)
+    summary = cv_df.groupby("model")[["rmse", "mae", "r2"]].agg(["mean", "std"]).reset_index()
+    summary.columns = [
+        "model",
+        "geo_cv_rmse_mean",
+        "geo_cv_rmse_std",
+        "geo_cv_mae_mean",
+        "geo_cv_mae_std",
+        "geo_cv_r2_mean",
+        "geo_cv_r2_std",
+    ]
+    return summary.sort_values("geo_cv_rmse_mean").reset_index(drop=True)
 
 
 def run_diagnostic_ablations(track_a: dict) -> dict[str, dict[str, float]]:
@@ -561,11 +615,13 @@ def retrain_winner_on_train_val(
     track: str,
     frozen_metrics: dict,
     random_state: int = 42,
+    val_predictions: np.ndarray | None = None,
 ) -> RestaurantRatingPipeline:
     """Retrain the validation-selected winner on Train + Val (85%) after freezing test metrics.
 
     Uses the exact early-stopping iteration count discovered on the validation split so the
     test set remains strictly untouched while maximizing training signal for deployment.
+    For neural models, trains on all Train+Val data for the fixed number of epochs.
     """
     df_tv = pd.concat([df_train, df_val], ignore_index=True)
     y_tv = df_tv["Aggregate rating"].to_numpy(dtype=float)
@@ -578,9 +634,39 @@ def retrain_winner_on_train_val(
         reg_n_est = (int(best_iter) + 1) if best_iter is not None else 400
         retrained = TwoStageHurdleRegressor(random_state=random_state, reg_n_estimators=reg_n_est)
         retrained.fit(X_tv, y_tv, eval_set=None)
-    elif isinstance(val_fitted_model, (PyTorchTabularRegressor, KerasTabularRegressor)):
-        retrained = clone(val_fitted_model)
-        retrained.fit(X_tv, y_tv, eval_set=None)
+    elif isinstance(val_fitted_model, PyTorchTabularRegressor):
+        # Use the best epoch from validation training and fit on 100% of Train+Val
+        val_losses = val_fitted_model.history_.get("val_loss", [])
+        best_epoch = int(np.argmin(val_losses)) if val_losses else max(0, val_fitted_model.max_epochs - 1)
+        retrained = PyTorchTabularRegressor(
+            hidden_dim=val_fitted_model.hidden_dim,
+            dropout=val_fitted_model.dropout,
+            lr=val_fitted_model.lr,
+            weight_decay=val_fitted_model.weight_decay,
+            batch_size=val_fitted_model.batch_size,
+            max_epochs=best_epoch + 1,  # Train for exactly the best epoch count
+            patience=best_epoch + 1,
+            clip_min=clip_min,
+            clip_max=clip_max,
+            random_state=random_state,
+        )
+        retrained.fit(X_tv, y_tv, eval_set=None, use_validation=False)
+    elif isinstance(val_fitted_model, KerasTabularRegressor):
+        # Use the best epoch from validation training and fit on 100% of Train+Val
+        val_losses = val_fitted_model.history_.get("val_loss", [])
+        best_epoch = int(np.argmin(val_losses)) if val_losses else max(0, val_fitted_model.max_epochs - 1)
+        retrained = KerasTabularRegressor(
+            hidden_units=val_fitted_model.hidden_units,
+            dropout=val_fitted_model.dropout,
+            lr=val_fitted_model.lr,
+            batch_size=val_fitted_model.batch_size,
+            max_epochs=best_epoch + 1,  # Train for exactly the best epoch count
+            patience=best_epoch + 1,
+            clip_min=clip_min,
+            clip_max=clip_max,
+            random_state=random_state,
+        )
+        retrained.fit(X_tv, y_tv, eval_set=None, use_validation=False)
     else:
         retrained = clone(val_fitted_model)
         if "XGBoost" in model_name:
@@ -608,7 +694,12 @@ def retrain_winner_on_train_val(
         "frozen_test_mae": float(frozen_metrics["test_mae"]),
         "frozen_test_r2": float(frozen_metrics["test_r2"]),
         "environment": collect_environment_metadata(retrained),
-        "monitoring_baseline": build_reference_profile(df_tv, retrained.predict(X_tv)),
+        "monitoring_baseline": build_reference_profile(
+            df_tv,
+            retrained.predict(X_tv),
+            df_heldout=df_val,
+            preds_heldout=val_predictions if val_predictions is not None else frozen_metrics.get("val_predictions", None),
+        ),
     }
     return RestaurantRatingPipeline(
         feature_engineer=fe_tv,
@@ -702,6 +793,8 @@ def main() -> None:
     # Repeated GroupKFold CV (3 repeats x 5 folds = 15 splits per model) for stable brand generalization
     repeated_group_cv_b = run_repeated_group_kfold_cv(rated_df, include_votes=True, n_splits=5, n_repeats=3)
     repeated_group_cv_a = run_repeated_group_kfold_cv(clean_df, include_votes=True, n_splits=5, n_repeats=3)
+    # Track C: cold-start grouped CV (no Votes)
+    repeated_group_cv_c = run_repeated_group_kfold_cv(rated_df, include_votes=False, n_splits=5, n_repeats=3)
 
     print("\n=== 5-FOLD ROW CV (RATED ONLY) ===")
     print(cv_b.round(4).to_string(index=False))
@@ -715,12 +808,22 @@ def main() -> None:
     print(repeated_group_cv_b.round(4).to_string(index=False))
     print("\n=== REPEATED 3x5-FOLD GROUP KFOLD (FULL DATASET — UNSEEN BRANDS, 15 SPLITS) ===")
     print(repeated_group_cv_a.round(4).to_string(index=False))
+    print("\n=== REPEATED 3x5-FOLD GROUP KFOLD (TRACK C COLD-START — UNSEEN BRANDS, 15 SPLITS) ===")
+    print(repeated_group_cv_c.round(4).to_string(index=False))
 
     # Repeated 5-split Chain Group Sensitivity Check & Diagnostic Ablations
     grp_metrics = run_chain_group_sensitivity(clean_df, n_splits=5)
     ablations = run_diagnostic_ablations(track_a)
     print("\n=== REPEATED 5-SPLIT GROUP SHUFFLE BY RESTAURANT NAME ===", grp_metrics)
     print("=== DIAGNOSTIC ABLATIONS ===", ablations)
+
+    # Geographic holdout CV (unseen cities)
+    geo_cv_b = run_geographic_holdout_cv(rated_df, include_votes=True, n_splits=5)
+    geo_cv_a = run_geographic_holdout_cv(clean_df, include_votes=True, n_splits=5)
+    print("\n=== GEOGRAPHIC HOLDOUT CV (RATED ONLY — UNSEEN CITIES) ===")
+    print(geo_cv_b.round(4).to_string(index=False))
+    print("\n=== GEOGRAPHIC HOLDOUT CV (FULL DATASET — UNSEEN CITIES) ===")
+    print(geo_cv_a.round(4).to_string(index=False))
 
     # Validation-selected winners (results_df is sorted ascending by val_rmse)
     best_a_row = track_a["results_df"].iloc[0].to_dict()
@@ -762,6 +865,9 @@ def main() -> None:
     group_cv_b.to_csv(out_dir / "group_cv_5fold_rated.csv", index=False)
     repeated_group_cv_a.to_csv(out_dir / "repeated_group_cv_5fold_full.csv", index=False)
     repeated_group_cv_b.to_csv(out_dir / "repeated_group_cv_5fold_rated.csv", index=False)
+    repeated_group_cv_c.to_csv(out_dir / "repeated_group_cv_5fold_coldstart.csv", index=False)
+    geo_cv_a.to_csv(out_dir / "geo_cv_5fold_full.csv", index=False)
+    geo_cv_b.to_csv(out_dir / "geo_cv_5fold_rated.csv", index=False)
     slice_df.to_csv(out_dir / "slice_analysis_best_full.csv", index=False)
     perm_b_df.to_csv(out_dir / "permutation_importance_rated.csv", index=False)
     shap_b_df.to_csv(out_dir / "shap_importance_rated.csv", index=False)
@@ -778,6 +884,7 @@ def main() -> None:
         track="track_a_full",
         frozen_metrics=best_a_row,
         random_state=42,
+        val_predictions=track_a["predictions"][best_a_name]["val"],
     )
     rated_pipe = retrain_winner_on_train_val(
         model_name=best_b_name,
@@ -790,6 +897,7 @@ def main() -> None:
         track="track_b_rated",
         frozen_metrics=best_b_row,
         random_state=42,
+        val_predictions=track_b["predictions"][best_b_name]["val"],
     )
     coldstart_pipe = retrain_winner_on_train_val(
         model_name=best_c_name,
@@ -802,6 +910,7 @@ def main() -> None:
         track="track_c_coldstart",
         frozen_metrics=best_c_row,
         random_state=42,
+        val_predictions=track_c["predictions"][best_c_name]["val"],
     )
 
     joblib.dump(full_pipe, model_dir / "best_full_pipeline.joblib")
@@ -830,6 +939,9 @@ def main() -> None:
         "best_rated_model": best_b_name,
         "best_coldstart_model": best_c_name,
         "group_sensitivity": grp_metrics,
+        "repeated_group_kfold_rated_top": repeated_group_cv_b.iloc[0].to_dict(),
+        "repeated_group_kfold_coldstart_top": repeated_group_cv_c.iloc[0].to_dict(),
+        "geo_holdout_cv_rated_top": geo_cv_b.iloc[0].to_dict(),
         "ablations": ablations,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary_payload, indent=2), encoding="utf-8")

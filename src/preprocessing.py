@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 import warnings
 from collections import Counter
 from dataclasses import dataclass
@@ -86,15 +87,17 @@ def load_raw_dataset(csv_path: str | Path) -> pd.DataFrame:
 
 
 def normalize_restaurant_name(series: pd.Series) -> pd.Series:
-    """Normalize restaurant names (lowercase + strip punctuation/whitespace) as a brand-proxy group key."""
-    return (
-        series.fillna("Unknown Restaurant")
-        .astype(str)
-        .str.lower()
-        .str.replace(r"[^a-z0-9]+", " ", regex=True)
-        .str.strip()
-        .replace("", "unknown restaurant")
-    )
+    """Normalize restaurant names (Unicode NFKC, casefold, punctuation/whitespace) as a brand-proxy group key."""
+
+    def _norm_one(val: Any) -> str:
+        if pd.isna(val):
+            return "unknown restaurant"
+        s = unicodedata.normalize("NFKC", str(val)).casefold()
+        s = re.sub(r"[^\w]+", " ", s, flags=re.UNICODE).replace("_", " ").strip()
+        s = re.sub(r"\s+", " ", s)
+        return s if s else "unknown restaurant"
+
+    return series.map(_norm_one)
 
 
 def inspect_largest_restaurant_name_groups(df: pd.DataFrame, top_n: int = 10) -> list[dict[str, Any]]:
@@ -205,15 +208,15 @@ def validate_raw_training_dataframe(df: pd.DataFrame, require_target: bool = Tru
     if ((valid_lon < -180.0) | (valid_lon > 180.0)).any():
         raise ValueError("Column 'Longitude' contains values outside [-180, 180].")
 
-    # Target rating bounds
+    # Target rating bounds (align with model contract: max 4.9)
     target_stats: dict[str, float] = {}
     if require_target:
         rating = pd.to_numeric(df["Aggregate rating"], errors="coerce")
         if rating.isna().any() or not np.all(np.isfinite(rating.to_numpy(dtype=float))):
             raise ValueError("Target 'Aggregate rating' contains missing or non-finite values.")
-        if ((rating < 0.0) | (rating > 5.0)).any():
+        if ((rating < 0.0) | (rating > 4.9)).any():
             raise ValueError(
-                f"Target 'Aggregate rating' must lie within [0.0, 5.0]; "
+                f"Target 'Aggregate rating' must lie within [0.0, 4.9]; "
                 f"found min={rating.min()}, max={rating.max()}."
             )
         target_stats = {
@@ -244,7 +247,18 @@ def validate_raw_training_dataframe(df: pd.DataFrame, require_target: bool = Tru
         for col in df.columns
         if df[col].isna().any()
     }
-    cost = pd.to_numeric(df["Average Cost for two"], errors="coerce")
+    # Cost validation: reject malformed strings and non-finite values
+    cost_raw = df["Average Cost for two"]
+    cost_coerced = pd.to_numeric(cost_raw, errors="coerce")
+    # Check for non-numeric strings that became NaN but original was not NaN
+    non_numeric_mask = cost_raw.notna() & cost_coerced.isna()
+    if non_numeric_mask.any():
+        bad_vals = cost_raw[non_numeric_mask].unique().tolist()[:5]
+        raise ValueError(f"Column 'Average Cost for two' contains non-numeric value(s): {bad_vals}")
+    # Check for infinite values
+    if np.isinf(cost_coerced).any():
+        raise ValueError("Column 'Average Cost for two' contains infinite values.")
+    cost = cost_coerced
     return {
         "row_count": int(len(df)),
         "column_count": int(df.shape[1]),
@@ -352,8 +366,16 @@ def clean_raw_dataset(df: pd.DataFrame, drop_qa_rows: bool = True) -> tuple[pd.D
             cleaned[col] = fallback
         else:
             cleaned[col] = cleaned[col].fillna(fallback).astype(str).str.strip().replace("", fallback)
-    cleaned["City"] = cleaned["City"].fillna("Unknown City").astype(str).str.strip()
-    cleaned["Currency"] = cleaned["Currency"].fillna("Unknown Currency").astype(str).str.strip()
+    cleaned["City"] = (cleaned["City"]
+                       .fillna("Unknown City")
+                       .astype(str)
+                       .str.strip()
+                       .replace("", "Unknown City"))
+    cleaned["Currency"] = (cleaned["Currency"]
+                           .fillna("Unknown Currency")
+                           .astype(str)
+                           .str.strip()
+                           .replace("", "Unknown Currency"))
 
     # Binary Yes/No columns -> 1/0 (strictly validated)
     for col in BINARY_YN_COLUMNS:

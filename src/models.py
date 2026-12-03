@@ -217,6 +217,7 @@ class PyTorchTabularRegressor(BaseEstimator, RegressorMixin):
         X: pd.DataFrame | np.ndarray,
         y: pd.Series | np.ndarray,
         eval_set: tuple[pd.DataFrame | np.ndarray, pd.Series | np.ndarray] | None = None,
+        use_validation: bool = True,
     ) -> "PyTorchTabularRegressor":
         if not HAS_TORCH:
             raise ImportError(
@@ -241,13 +242,19 @@ class PyTorchTabularRegressor(BaseEstimator, RegressorMixin):
             X_tr, y_tr = X_arr, y_arr
             X_val = np.asarray(eval_set[0], dtype=np.float32)
             y_val = np.asarray(eval_set[1], dtype=np.float32)
-        else:
+            has_val = True
+        elif use_validation:
             rng = np.random.default_rng(self.random_state)
             idx = rng.permutation(len(X_arr))
             n_val = max(1, int(0.15 * len(X_arr)))
             val_idx, tr_idx = idx[:n_val], idx[n_val:]
             X_tr, y_tr = X_arr[tr_idx], y_arr[tr_idx]
             X_val, y_val = X_arr[val_idx], y_arr[val_idx]
+            has_val = True
+        else:
+            X_tr, y_tr = X_arr, y_arr
+            X_val, y_val = None, None
+            has_val = False
 
         self.model_ = _ResidualMLP(X_arr.shape[1], hidden_dim=self.hidden_dim, dropout=self.dropout)
         optimizer = torch.optim.AdamW(self.model_.parameters(), lr=self.lr, weight_decay=self.weight_decay)
@@ -262,8 +269,8 @@ class PyTorchTabularRegressor(BaseEstimator, RegressorMixin):
             shuffle=True,
             generator=dl_generator,
         )
-        X_val_t = torch.from_numpy(X_val)
-        y_val_t = torch.from_numpy(y_val)
+        X_val_t = torch.from_numpy(X_val) if has_val else None
+        y_val_t = torch.from_numpy(y_val) if has_val else None
 
         best_val_loss = float("inf")
         best_state = copy.deepcopy(self.model_.state_dict())
@@ -283,27 +290,32 @@ class PyTorchTabularRegressor(BaseEstimator, RegressorMixin):
                 batch_losses.append(float(loss.item()))
             scheduler.step()
 
-            self.model_.eval()
-            with torch.no_grad():
-                val_pred = self.model_(X_val_t)
-                val_loss = float(criterion(val_pred, y_val_t).item())
-
             self.history_["train_loss"].append(float(np.mean(batch_losses)))
-            self.history_["val_loss"].append(val_loss)
 
-            if val_loss < best_val_loss - 1e-5:
-                best_val_loss = val_loss
-                best_state = copy.deepcopy(self.model_.state_dict())
-                wait = 0
+            if has_val:
+                self.model_.eval()
+                with torch.no_grad():
+                    val_pred = self.model_(X_val_t)
+                    val_loss = float(criterion(val_pred, y_val_t).item())
+
+                self.history_["val_loss"].append(val_loss)
+
+                if val_loss < best_val_loss - 1e-5:
+                    best_val_loss = val_loss
+                    best_state = copy.deepcopy(self.model_.state_dict())
+                    wait = 0
+                else:
+                    wait += 1
+                    if wait >= self.patience:
+                        break
             else:
-                wait += 1
-                if wait >= self.patience:
-                    break
+                best_state = copy.deepcopy(self.model_.state_dict())
 
         self.model_.load_state_dict(best_state)
-        self.best_val_loss_ = best_val_loss
+        self.best_val_loss_ = best_val_loss if has_val else float("nan")
         self.reproducibility_info_ = {
             "seed": self.random_state,
+            "n_train_rows": int(len(X_tr)),
             "dataloader_generator_seeded": True,
             "deterministic_algorithms": True,
             "cudnn_deterministic": bool(getattr(getattr(torch.backends, "cudnn", None), "deterministic", False)),
@@ -350,6 +362,7 @@ class KerasTabularRegressor(BaseEstimator, RegressorMixin):
         X: pd.DataFrame | np.ndarray,
         y: pd.Series | np.ndarray,
         eval_set: tuple[pd.DataFrame | np.ndarray, pd.Series | np.ndarray] | None = None,
+        use_validation: bool = True,
     ) -> "KerasTabularRegressor":
         try:
             import tensorflow as tf
@@ -411,7 +424,7 @@ class KerasTabularRegressor(BaseEstimator, RegressorMixin):
                 shuffle=True,
                 verbose=0,
             )
-        else:
+        elif use_validation:
             hist = model.fit(
                 X_arr,
                 y_arr,
@@ -422,11 +435,22 @@ class KerasTabularRegressor(BaseEstimator, RegressorMixin):
                 shuffle=True,
                 verbose=0,
             )
+        else:
+            hist = model.fit(
+                X_arr,
+                y_arr,
+                validation_split=0.0,
+                epochs=self.max_epochs,
+                batch_size=self.batch_size,
+                shuffle=True,
+                verbose=0,
+            )
 
         self.model_ = model
         self.history_ = {k: [float(v) for v in vals] for k, vals in hist.history.items()}
         self.reproducibility_info_ = {
             "seed": self.random_state,
+            "n_train_rows": int(len(X_arr)) if (eval_set is not None or not use_validation) else int(len(X_arr) - int(0.15 * len(X_arr))),
             "keras_random_seed_set": True,
             "tf_op_determinism_enabled": op_determinism_enabled,
         }

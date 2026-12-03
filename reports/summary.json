@@ -5,7 +5,8 @@
     "clean_rows": 9550,
     "zero_coord_rows": 499,
     "zero_cost_rows": 18,
-    "missing_cuisine_rows": 9
+    "missing_cuisine_rows": 9,
+    "qa_manual_review_rows": 0
   },
   "model_selection_criterion": "val_rmse",
   "saved_artifacts_fitted_on": "train+val (after freezing held-out test metrics)",
@@ -14,15 +15,42 @@
   "best_coldstart_model": "XGBoost",
   "group_sensitivity": {
     "n_splits": 5,
-    "group_test_rows_mean": 1996.6,
-    "group_all_rmse_mean": 0.31026209736004345,
-    "group_all_rmse_std": 0.01887387213724915,
-    "group_all_r2_mean": 0.9561633184039866,
-    "group_all_r2_std": 0.006450629254700761,
-    "group_rated_rmse_mean": 0.34983239448662035,
-    "group_rated_rmse_std": 0.019766533223194608,
-    "group_rated_r2_mean": 0.5936337503939806,
-    "group_rated_r2_std": 0.046806179912667355
+    "group_test_rows_mean": 1909.2,
+    "group_all_rmse_mean": 0.30957985660881315,
+    "group_all_rmse_std": 0.011457009147987607,
+    "group_all_r2_mean": 0.9578536692160903,
+    "group_all_r2_std": 0.0039369650460185516,
+    "group_rated_rmse_mean": 0.3512327397770023,
+    "group_rated_rmse_std": 0.012932767158800818,
+    "group_rated_r2_mean": 0.6046695952474108,
+    "group_rated_r2_std": 0.033086946984365206
+  },
+  "repeated_group_kfold_rated_top": {
+    "model": "XGBoost",
+    "repeated_group_cv_rmse_mean": 0.34004846954986,
+    "repeated_group_cv_rmse_std": 0.01713430481038129,
+    "repeated_group_cv_mae_mean": 0.24545051790170286,
+    "repeated_group_cv_mae_std": 0.010540278079432266,
+    "repeated_group_cv_r2_mean": 0.6195480608147742,
+    "repeated_group_cv_r2_std": 0.0376963493059583
+  },
+  "repeated_group_kfold_coldstart_top": {
+    "model": "XGBoost",
+    "repeated_group_cv_rmse_mean": 0.37921161563297606,
+    "repeated_group_cv_rmse_std": 0.01174677726438868,
+    "repeated_group_cv_mae_mean": 0.28881722718735836,
+    "repeated_group_cv_mae_std": 0.007337978561690382,
+    "repeated_group_cv_r2_mean": 0.5274927503082522,
+    "repeated_group_cv_r2_std": 0.029284368611173422
+  },
+  "geo_holdout_cv_rated_top": {
+    "model": "HistGradientBoosting",
+    "geo_cv_rmse_mean": 0.38642960971805645,
+    "geo_cv_rmse_std": 0.021529901797151602,
+    "geo_cv_mae_mean": 0.28926137342503594,
+    "geo_cv_mae_std": 0.011775347025071456,
+    "geo_cv_r2_mean": 0.40682683411529624,
+    "geo_cv_r2_std": 0.15824364015384357
   },
   "ablations": {
     "naive_with_target_leakage": {

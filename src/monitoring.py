@@ -1,7 +1,7 @@
-"""Lightweight operational monitoring for restaurant rating inference batches.
+"""Lightweight operational monitoring diagnostic for restaurant rating inference batches.
 
-Tracks input feature distributions, missing-value rates, unfamiliar category rates,
-prediction summary statistics, latency, and drift alerts relative to a saved training baseline.
+Note: This module provides a lightweight diagnostic baseline (summary shifts, missingness rates,
+categorical/numeric PSI, and optional JSONL logging) rather than a full production alerting platform.
 """
 
 from __future__ import annotations
@@ -15,11 +15,66 @@ import numpy as np
 import pandas as pd
 
 MONITORED_NUMERIC_INPUTS = ("Longitude", "Latitude", "Average Cost for two", "Price range", "Votes")
+MONITORED_CATEGORICAL_INPUTS = ("Country Code", "City", "Currency", "Has Table booking", "Has Online delivery", "Is delivering now")
+PSI_BINS = 10
+PSI_ALERT_THRESHOLD = 0.2  # PSI > 0.2 indicates significant drift
 
 
-def build_reference_profile(df_train: pd.DataFrame, preds_train: np.ndarray) -> dict[str, Any]:
-    """Build a compact JSON-serializable baseline profile from training data and predictions."""
+def _compute_psi(expected: np.ndarray, actual: np.ndarray, bins: int = PSI_BINS) -> float:
+    """Compute Population Stability Index between two numeric distributions using quantile bins."""
+    try:
+        if len(expected) == 0 or len(actual) == 0:
+            return 0.0
+        quantiles = np.percentile(expected, np.linspace(0, 100, bins + 1))
+        quantiles = np.unique(quantiles)
+        if len(quantiles) < 2:
+            return 0.0
+
+        edges = np.concatenate(([-np.inf], quantiles[1:-1], [np.inf]))
+        expected_counts, _ = np.histogram(expected, bins=edges)
+        actual_counts, _ = np.histogram(actual, bins=edges)
+
+        expected_pct = np.maximum(expected_counts / max(1, len(expected)), 1e-6)
+        actual_pct = np.maximum(actual_counts / max(1, len(actual)), 1e-6)
+
+        psi = np.sum((actual_pct - expected_pct) * np.log(actual_pct / expected_pct))
+        return float(psi)
+    except Exception:
+        return 0.0
+
+
+def _compute_categorical_psi(expected_props: dict[str, float], actual_props: dict[str, float]) -> float:
+    """Compute PSI for categorical variables from normalized category probability maps."""
+    try:
+        all_cats = set(expected_props.keys()) | set(actual_props.keys())
+        if not all_cats:
+            return 0.0
+
+        psi = 0.0
+        for cat in all_cats:
+            exp_pct = max(float(expected_props.get(cat, 0.0)), 1e-6)
+            act_pct = max(float(actual_props.get(cat, 0.0)), 1e-6)
+            psi += (act_pct - exp_pct) * np.log(act_pct / exp_pct)
+
+        return float(psi)
+    except Exception:
+        return 0.0
+
+
+def build_reference_profile(
+    df_train: pd.DataFrame, 
+    preds_train: np.ndarray,
+    df_heldout: pd.DataFrame | None = None,
+    preds_heldout: np.ndarray | None = None
+) -> dict[str, Any]:
+    """Build a compact JSON-serializable baseline profile from training data and predictions.
+    
+    If held-out data is provided, use its predictions as the reference distribution
+    for prediction drift detection (more robust than training predictions).
+    """
     numeric_stats: dict[str, dict[str, float]] = {}
+    numeric_arrays: dict[str, np.ndarray] = {}
+    
     for col in MONITORED_NUMERIC_INPUTS:
         if col not in df_train.columns:
             continue
@@ -31,6 +86,7 @@ def build_reference_profile(df_train: pd.DataFrame, preds_train: np.ndarray) -> 
             valid = valid[valid != 0]
         if len(valid) == 0:
             continue
+        numeric_arrays[col] = valid
         numeric_stats[col] = {
             "mean": float(np.mean(valid)),
             "std": float(max(np.std(valid), 1e-6)),
@@ -39,7 +95,26 @@ def build_reference_profile(df_train: pd.DataFrame, preds_train: np.ndarray) -> 
             "missing_or_sentinel_rate": float((s.isna() | (s == 0 if col in ("Latitude", "Longitude", "Average Cost for two") else False)).mean()),
         }
 
-    preds = np.asarray(preds_train, dtype=float)
+    # Categorical baselines
+    categorical_stats: dict[str, dict[str, float]] = {}
+    for col in MONITORED_CATEGORICAL_INPUTS:
+        if col not in df_train.columns:
+            continue
+        s = df_train[col].astype(str).str.strip()
+        valid = s[s != ""]
+        if len(valid) == 0:
+            continue
+        freq = valid.value_counts(normalize=True)
+        categorical_stats[col] = {
+            "categories": freq.index.tolist(),
+            "proportions": freq.values.tolist(),
+            "n_categories": len(freq),
+            "missing_rate": float((s == "").mean() if "" in s.values else 0.0),
+        }
+
+    # Use held-out predictions for reference if available (more robust)
+    pred_ref = preds_heldout if preds_heldout is not None else preds_train
+    preds = np.asarray(pred_ref, dtype=float)
     pred_stats = {
         "mean": float(np.mean(preds)),
         "std": float(max(np.std(preds), 1e-6)),
@@ -49,12 +124,16 @@ def build_reference_profile(df_train: pd.DataFrame, preds_train: np.ndarray) -> 
         "max": float(np.max(preds)),
         "unrated_rate_lt_1": float(np.mean(preds < 1.0)),
     }
+    pred_array = preds
 
     return {
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "n_reference_rows": int(len(df_train)),
         "numeric_inputs": numeric_stats,
+        "categorical_inputs": categorical_stats,
         "predictions": pred_stats,
+        "_numeric_arrays": {k: v.tolist() for k, v in numeric_arrays.items()},
+        "_pred_array": pred_array.tolist(),
     }
 
 
@@ -66,14 +145,30 @@ def monitor_inference_batch(
     log_path: str | Path | None = None,
     z_alert_threshold: float = 2.0,
     missing_delta_threshold: float = 0.20,
+    psi_alert_threshold: float = PSI_ALERT_THRESHOLD,
+    min_batch_size: int = 20,
 ) -> dict[str, Any]:
-    """Compute batch input/prediction telemetry, detect drift signals, and optionally log JSONL."""
+    """Compute batch input/prediction telemetry, detect drift signals, and optionally log JSONL.
+    
+    Drift detection includes:
+    - Z-score based mean shift for numeric features
+    - Missingness rate changes
+    - Population Stability Index (PSI) for numeric and categorical features
+    - Prediction distribution drift (mean shift + PSI)
+    """
     preds_arr = np.asarray(preds, dtype=float).ravel()
     n_rows = int(len(df_raw))
     numeric_summary: dict[str, dict[str, float]] = {}
+    categorical_summary: dict[str, dict[str, Any]] = {}
     drift_alerts: list[str] = []
 
     ref_num = (baseline or {}).get("numeric_inputs", {})
+    ref_num_arrays = {k: np.array(v) for k, v in (baseline or {}).get("_numeric_arrays", {}).items()}
+    ref_cat = (baseline or {}).get("categorical_inputs", {})
+    ref_pred = (baseline or {}).get("predictions", {})
+    ref_pred_array = np.array((baseline or {}).get("_pred_array", []))
+
+    # Numeric feature drift
     for col in MONITORED_NUMERIC_INPUTS:
         if col not in df_raw.columns:
             continue
@@ -96,18 +191,56 @@ def monitor_inference_batch(
 
         if col in ref_num:
             ref = ref_num[col]
+            # Z-score mean shift
             if len(valid) > 0 and ref.get("std", 0) > 0:
                 z_shift = abs(col_mean - ref["mean"]) / ref["std"]
                 if z_shift >= z_alert_threshold:
                     drift_alerts.append(
                         f"Input drift on '{col}': batch_mean={col_mean:.3f} vs ref_mean={ref['mean']:.3f} ({z_shift:.2f} std)"
                     )
+            # Missingness spike
             miss_delta = miss_rate - ref.get("missing_or_sentinel_rate", 0.0)
             if miss_delta >= missing_delta_threshold:
                 drift_alerts.append(
                     f"Missingness spike on '{col}': batch_rate={miss_rate:.2%} vs ref={ref.get('missing_or_sentinel_rate', 0.0):.2%}"
                 )
+            # PSI for numeric
+            if col in ref_num_arrays and len(valid) > 0:
+                psi = _compute_psi(ref_num_arrays[col], valid)
+                numeric_summary[col]["psi"] = psi
+                if psi >= psi_alert_threshold:
+                    drift_alerts.append(
+                        f"PSI drift on '{col}': PSI={psi:.3f} (threshold={psi_alert_threshold})"
+                    )
 
+    # Categorical feature drift
+    for col in MONITORED_CATEGORICAL_INPUTS:
+        if col not in df_raw.columns:
+            continue
+        s = df_raw[col].astype(str).str.strip()
+        valid = s[s != ""]
+        if len(valid) == 0:
+            continue
+        freq = valid.value_counts(normalize=True)
+        categorical_summary[col] = {
+            "categories": freq.index.tolist(),
+            "proportions": freq.values.tolist(),
+            "n_categories": len(freq),
+            "missing_rate": float((s == "").mean() if "" in s.values else 0.0),
+        }
+
+        if col in ref_cat:
+            ref = ref_cat[col]
+            ref_props = dict(zip(ref.get("categories", []), ref.get("proportions", [])))
+            act_props = {str(k): float(v) for k, v in freq.items()}
+            psi = _compute_categorical_psi(ref_props, act_props)
+            categorical_summary[col]["psi"] = psi
+            if psi >= psi_alert_threshold:
+                drift_alerts.append(
+                    f"Categorical PSI drift on '{col}': PSI={psi:.3f} (threshold={psi_alert_threshold})"
+                )
+
+    # Prediction drift
     pred_summary = {
         "mean": float(np.mean(preds_arr)),
         "std": float(np.std(preds_arr)),
@@ -117,20 +250,29 @@ def monitor_inference_batch(
         "unrated_rate_lt_1": float(np.mean(preds_arr < 1.0)),
     }
 
-    ref_pred = (baseline or {}).get("predictions", {})
     if ref_pred and ref_pred.get("std", 0) > 0:
         pred_z = abs(pred_summary["mean"] - ref_pred["mean"]) / ref_pred["std"]
         if pred_z >= z_alert_threshold:
             drift_alerts.append(
                 f"Prediction drift: batch_mean={pred_summary['mean']:.3f} vs ref_mean={ref_pred['mean']:.3f} ({pred_z:.2f} std)"
             )
+    
+    if len(ref_pred_array) > 0 and len(preds_arr) > 0:
+        pred_psi = _compute_psi(ref_pred_array, preds_arr)
+        pred_summary["psi"] = pred_psi
+        if pred_psi >= psi_alert_threshold:
+            drift_alerts.append(
+                f"Prediction PSI drift: PSI={pred_psi:.3f} (threshold={psi_alert_threshold})"
+            )
 
     report: dict[str, Any] = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "batch_size": n_rows,
+        "small_batch_warning": n_rows < min_batch_size,
         "latency_ms": float(latency_ms),
         "latency_ms_per_row": float(latency_ms / max(1, n_rows)),
         "numeric_inputs": numeric_summary,
+        "categorical_inputs": categorical_summary,
         "predictions": pred_summary,
         "drift_alerts": drift_alerts,
     }
