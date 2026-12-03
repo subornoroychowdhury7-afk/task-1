@@ -51,7 +51,8 @@ task-1/
 ├── README.md                                  # Architecture, benchmark summary & usage guide
 ├── pyproject.toml                             # Packaging metadata & optional extras (inference, boost, dl, dev)
 ├── requirements-inference.txt                 # Minimal portable inference dependencies (no TF/PyTorch/Jupyter)
-├── requirements.txt                           # Core direct dependencies (NumPy, Pandas, SciPy, scikit-learn, joblib)
+├── requirements-inference-linux.lock          # Pinned Linux (x86_64, Py3.12) inference lockfile via uv
+├── requirements.txt                           # Runtime dependencies for Streamlit Cloud & portable tabular inference
 ├── requirements-lock.txt                      # Windows (win_amd64, Py3.12) frozen snapshot (NOT cross-platform)
 ├── conda/environment.yml                      # Conda / Anaconda specification (kept out of root for fast Streamlit Cloud builds)
 ├── LICENSE                                    # MIT License for repository code
@@ -140,6 +141,10 @@ For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_cold
 
 ### 6. Streamlit Web Dashboard (Live App & Local Run)
 - **Live App**: [https://task001.streamlit.app/](https://task001.streamlit.app/)
+
+| Track B — Rated Quality (`LightGBM`) | Track C — Cold-Start (`XGBoost`, No Votes) | Track A — Full Dataset (`XGBoost`) |
+| :---: | :---: | :---: |
+| ![Track B Live Prediction](reports/figures/streamlit_track_b.jpg) | ![Track C Live Prediction](reports/figures/streamlit_track_c.jpg) | ![Track A Live Prediction](reports/figures/streamlit_track_a.jpg) |
 
 Run the interactive dashboard locally on Windows/macOS/Linux:
 ```bash
