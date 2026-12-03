@@ -1,4 +1,4 @@
-# Predict Restaurant Ratings — Cognifyz ML Internship (Task 1)
+# Predict Restaurant Ratings (Task 1)
 
 [![CI — Tests & Portable Linux Verification](https://github.com/subornoroychowdhury7-afk/task-1/actions/workflows/ci.yml/badge.svg)](https://github.com/subornoroychowdhury7-afk/task-1/actions/workflows/ci.yml)
 
