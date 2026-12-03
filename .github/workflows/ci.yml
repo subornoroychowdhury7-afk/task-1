@@ -45,6 +45,30 @@ jobs:
           python -m src.inference --model models/best_full_pipeline.joblib
           python -m src.inference --model models/best_coldstart_pipeline.joblib
 
+  streamlit-app-linux:
+    name: Linux Streamlit App & Cloud Dependencies Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: "requirements.txt"
+
+      - name: Install Streamlit Cloud runtime dependencies + pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest
+
+      - name: Run Streamlit AppTest verification on Linux
+        run: pytest -v tests/test_app.py
+
   dl-reproducibility-linux:
     name: Linux PyTorch Determinism & Full Model Zoo Verification
     runs-on: ubuntu-latest

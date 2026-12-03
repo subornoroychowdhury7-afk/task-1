@@ -138,7 +138,21 @@ print(predictions)
 ```
 For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the CLI entrypoint directly via `python -m src.inference`.
 
-### 6. Google Colab
+### 6. Streamlit Web Dashboard (Local & Streamlit Community Cloud)
+Run the interactive dashboard locally on Windows/macOS/Linux:
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+`app.py` integrates all three SHA-256-verified pipelines (`models/manifest.json`), single-restaurant prediction with coordinate map & validation error handling, batch CSV scoring with PSI drift monitoring (`src/monitoring.py`), and frozen benchmark/SHAP visualizations.
+
+To deploy to **Streamlit Community Cloud**:
+1. Sign in at [share.streamlit.io](https://share.streamlit.io/) with GitHub.
+2. Click **New app**, select repository `subornoroychowdhury7-afk/task-1`, branch `main`, and main file path `app.py`.
+3. Click **Deploy!** (Streamlit Cloud automatically installs `requirements.txt` and uses `.streamlit/config.toml`).
+4. Once live, add your deployed app URL and screenshots below.
+
+### 7. Google Colab
 Open [Task1_Predict_Restaurant_Ratings.ipynb](Task1_Predict_Restaurant_Ratings.ipynb) in Google Colab and run **Runtime -> Run all**. Cell 1 clones this repository automatically and installs `.[boost,dl,explain,notebook,dev]` so the notebook executes the exact canonical `src/` pipeline.
 
 ---
