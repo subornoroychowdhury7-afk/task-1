@@ -52,6 +52,38 @@ jobs:
           python -m src.inference --model models/best_full_pipeline.joblib
           python -m src.inference --model models/best_coldstart_pipeline.joblib
 
+      - name: Independent saved-artifact holdout evaluation on Linux
+        run: |
+          python - <<'EOF'
+          import numpy as np
+          from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+          from src.inference import load_pipeline, rating_tier_from_score
+          from src.preprocessing import clean_raw_dataset, load_raw_dataset
+          from src.train_evaluate import create_stratified_splits
+
+          raw = load_raw_dataset('Dataset .csv')
+          clean, _ = clean_raw_dataset(raw, drop_qa_rows=True)
+          _, _, df_test_a = create_stratified_splits(clean, random_state=42)
+          df_test_b = df_test_a[df_test_a['Aggregate rating'] > 0].reset_index(drop=True)
+
+          for label, fname, df_eval, drop_v, min_r2 in [
+              ('Track B (Rated)', 'best_rated_pipeline.joblib', df_test_b, False, 0.65),
+              ('Track C (ColdStart)', 'best_coldstart_pipeline.joblib', df_test_b, True, 0.55),
+              ('Track A (Full)', 'best_full_pipeline.joblib', df_test_a, False, 0.96),
+          ]:
+              pipe = load_pipeline(f'models/{fname}', require_trusted_manifest=True)
+              inp = df_eval.drop(columns=['Votes']) if drop_v else df_eval
+              preds = pipe.predict(inp)
+              y_true = df_eval['Aggregate rating'].to_numpy(dtype=float)
+              rmse = float(np.sqrt(mean_squared_error(y_true, preds)))
+              mae = float(mean_absolute_error(y_true, preds))
+              r2 = float(r2_score(y_true, preds))
+              w050 = float(np.mean(np.abs(y_true - preds) <= 0.50) * 100.0)
+              tier_acc = float(np.mean([rating_tier_from_score(a) == rating_tier_from_score(b) for a, b in zip(y_true, preds)]) * 100.0)
+              print(f'{label}: RMSE={rmse:.4f}, MAE={mae:.4f}, R2={r2:.4f}, within_0.50={w050:.1f}%, tier_match={tier_acc:.1f}%')
+              assert r2 >= min_r2, f'{label} R2 {r2:.4f} < {min_r2}'
+          EOF
+
   streamlit-app-linux:
     name: Linux Streamlit App & Cloud Dependencies Verification
     runs-on: ubuntu-latest

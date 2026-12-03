@@ -225,3 +225,12 @@ def test_batch_csv_upload_ui_formula_sanitization_and_duplicate_headers():
     assert preds is None and rep is None
     assert err_msg == "An unexpected error occurred during prediction. Please verify your input data and try again."
     assert "internal_secret_column_key" not in err_msg
+
+    # 6. Ground-truth closeness summary displayed when Aggregate rating column is provided
+    eval_df = pd.DataFrame([_sample_row(with_votes=True), _sample_row(with_votes=True)])
+    eval_df["Aggregate rating"] = [3.8, 3.9]
+    at_eval = AppTest.from_file(str(APP_PATH), default_timeout=45)
+    at_eval.run()
+    at_eval.file_uploader[0].upload("eval.csv", eval_df.to_csv(index=False).encode("utf-8"), "text/csv").run()
+    assert not at_eval.exception
+    assert any("ground-truth accuracy check" in s.value.lower() for s in at_eval.success)

@@ -275,15 +275,16 @@ def _render_sidebar(
 
     if compat["critical_mismatches"]:
         st.sidebar.error(f"Critical compatibility issues: {compat['critical_mismatches']}")
-    elif compat["strictly_compatible"]:
-        st.sidebar.info(
-            f"Environment: Strictly compatible | Schema `{pipeline.metadata.get('artifact_schema_version', 'N/A')}` | "
-            f"Model: `{pipeline.model_name}`"
-        )
-    else:
+    elif compat["warnings"]:
         st.sidebar.warning(
             f"Compatible with {len(compat['warnings'])} version notice(s) | "
             f"Schema `{pipeline.metadata.get('artifact_schema_version', 'N/A')}` | Model: `{pipeline.model_name}`"
+        )
+    else:
+        status_label = "Strictly compatible" if compat["strictly_compatible"] else "Compatible"
+        st.sidebar.info(
+            f"Environment: {status_label} | Schema `{pipeline.metadata.get('artifact_schema_version', 'N/A')}` | "
+            f"Model: `{pipeline.model_name}`"
         )
 
     with st.sidebar.expander("Environment Compatibility Details", expanded=bool(compat["warnings"])):
@@ -295,6 +296,8 @@ def _render_sidebar(
                 st.error(c)
         else:
             st.write("All tracked core and model-specific package versions match the artifact build environment.")
+        for note in compat.get("info_notices", []):
+            st.caption(note)
 
     if pipeline.metadata:
         st.sidebar.metric(
@@ -600,6 +603,27 @@ def _render_batch_prediction_tab(
     out_df = df_batch.copy()
     out_df["Predicted Rating"] = np.round(preds, 3)
     out_df["Predicted Tier"] = [rating_tier_from_score(float(p)) for p in preds]
+
+    if "Aggregate rating" in df_batch.columns:
+        actual_num = pd.to_numeric(df_batch["Aggregate rating"], errors="coerce")
+        valid_mask = actual_num.notna() & np.isfinite(actual_num.to_numpy(dtype=float))
+        if valid_mask.any():
+            y_true = actual_num[valid_mask].to_numpy(dtype=float)
+            y_pred = preds[valid_mask.to_numpy()]
+            out_df["Actual Rating"] = actual_num
+            out_df["Error (Pred - Actual)"] = np.where(valid_mask, np.round(preds - actual_num.to_numpy(dtype=float), 3), np.nan)
+            eval_rmse = float(np.sqrt(np.mean((y_true - y_pred) ** 2)))
+            eval_mae = float(np.mean(np.abs(y_true - y_pred)))
+            within_05 = float(np.mean(np.abs(y_true - y_pred) <= 0.50) * 100.0)
+            tier_match = float(
+                np.mean([rating_tier_from_score(float(a)) == rating_tier_from_score(float(b)) for a, b in zip(y_true, y_pred)])
+                * 100.0
+            )
+            st.success(
+                f"Ground-truth accuracy check ({int(valid_mask.sum()):,} rows with `Aggregate rating`): "
+                f"**RMSE = {eval_rmse:.4f}** | **MAE = {eval_mae:.4f}** | "
+                f"**Within ±0.50 ★ = {within_05:.1f}%** | **Tier Match = {tier_match:.1f}%**"
+            )
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Rows Scored", f"{len(out_df):,}")

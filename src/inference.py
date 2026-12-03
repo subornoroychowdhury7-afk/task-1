@@ -360,6 +360,7 @@ class RestaurantRatingPipeline:
         runtime_env = collect_environment_metadata(self.model)
         artifact_env = self.metadata.get("environment") or {}
         warnings_list: list[str] = []
+        info_notices: list[str] = []
         critical_list: list[str] = []
         minor_mismatches: list[str] = []
         patch_mismatches: list[str] = []
@@ -414,7 +415,7 @@ class RestaurantRatingPipeline:
             run_py_full = runtime_env["python_full"]
             if art_py_full and art_py_full != run_py_full:
                 msg = f"Python patch version difference: artifact={art_py_full}, runtime={run_py_full}."
-                warnings_list.append(msg)
+                info_notices.append(msg)
                 patch_mismatches.append(msg)
 
         art_pkgs = artifact_env.get("packages") or {}
@@ -453,6 +454,7 @@ class RestaurantRatingPipeline:
             "compatible": len(critical_list) == 0,
             "strictly_compatible": len(critical_list) == 0 and len(minor_mismatches) == 0 and len(patch_mismatches) == 0,
             "warnings": warnings_list,
+            "info_notices": info_notices,
             "critical_mismatches": critical_list,
             "minor_mismatches": minor_mismatches,
             "patch_mismatches": patch_mismatches,

@@ -404,3 +404,185 @@ def test_neural_retrain_uses_full_train_val():
         val_predictions=val_model.predict(X_va),
     )
     assert retrained_pipe.model.reproducibility_info_["n_train_rows"] == len(df_train) + len(df_val)
+
+
+def test_monitoring_categorical_missingness_not_stringified():
+    """Missing values (None/NaN/pd.NA/empty) must count toward missing_rate and never become 'nan' categories."""
+    df_ref = _make_synthetic_df(40)
+    clean_ref, _ = clean_raw_dataset(df_ref, drop_qa_rows=False)
+    baseline = build_reference_profile(clean_ref, np.full(len(clean_ref), 3.8))
+    assert baseline["categorical_inputs"]["City"]["missing_rate"] == 0.0
+
+    # Inject true missingness (None, np.nan, empty string) into categorical columns (including numeric Country Code)
+    batch = clean_ref.iloc[:20].copy()
+    batch["City"] = batch["City"].astype(object)
+    batch.loc[:9, "City"] = [None, np.nan, pd.NA, "", "   ", None, np.nan, "", None, np.nan]
+    batch["Country Code"] = batch["Country Code"].astype(object)
+    batch.loc[:5, "Country Code"] = np.nan
+
+    rep = monitor_inference_batch(batch, np.full(len(batch), 3.8), latency_ms=5.0, baseline=baseline)
+    city_summary = rep["categorical_inputs"]["City"]
+    assert abs(city_summary["missing_rate"] - 0.5) < 1e-9
+    assert not any(str(c).lower() in ("nan", "none", "<na>") for c in city_summary["categories"])
+    assert any("Missingness spike on 'City'" in a for a in rep["drift_alerts"])
+
+    cc_summary = rep["categorical_inputs"]["Country Code"]
+    assert abs(cc_summary["missing_rate"] - 0.3) < 1e-9
+    assert all("." not in str(c) for c in cc_summary["categories"])
+
+    # 100% missing column in batch must still be recorded and alert explicitly
+    all_missing = clean_ref.iloc[:20].copy()
+    all_missing["Currency"] = np.nan
+    rep_all_missing = monitor_inference_batch(all_missing, np.full(len(all_missing), 3.8), latency_ms=5.0, baseline=baseline)
+    assert rep_all_missing["categorical_inputs"]["Currency"]["missing_rate"] == 1.0
+    assert rep_all_missing["categorical_inputs"]["Currency"]["n_categories"] == 0
+    assert any("Missingness spike on 'Currency'" in a for a in rep_all_missing["drift_alerts"])
+    assert any("empty_input" in a for a in rep_all_missing["drift_alerts"])
+
+
+def test_python_patch_difference_no_warning_in_warn_mode(tmp_path: Path):
+    """Same major.minor Python patch mismatch must not emit noisy UserWarnings in warn mode, but still fail strict mode."""
+    df = _make_synthetic_df(35)
+    clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
+    fe = RestaurantFeatureEngineer(top_k_cuisines=5, ohe_min_frequency=2, include_votes=True)
+    X_tr = fe.fit_transform(clean_df, clean_df["Aggregate rating"])
+    mdl = Ridge(alpha=1.0).fit(X_tr, clean_df["Aggregate rating"])
+
+    env_meta = collect_environment_metadata(mdl)
+    env_meta["python_full"] = f"{env_meta['python_version']}.999"
+    pipe = RestaurantRatingPipeline(
+        feature_engineer=fe,
+        model=mdl,
+        model_name="Ridge",
+        metadata={
+            "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_schema_fingerprint": compute_feature_schema_fingerprint(fe.feature_names_out_),
+            "environment": env_meta,
+        },
+    )
+    path = tmp_path / "patch_diff.joblib"
+    joblib.dump(pipe, path)
+    manifest = {"artifacts": {"patch_diff.joblib": {"sha256": compute_file_sha256(path)}}}
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loaded = load_pipeline(path, manifest_path=manifest_path, require_trusted_manifest=True, compatibility_policy="warn")
+    assert len(caught) == 0
+    compat = loaded.compatibility_report()
+    assert compat["compatible"] is True
+    assert compat["warnings"] == []
+    assert len(compat["info_notices"]) == 1
+    assert "Python patch version difference" in compat["info_notices"][0]
+
+    with pytest.raises(RuntimeError, match="strict compatibility"):
+        load_pipeline(path, manifest_path=manifest_path, require_trusted_manifest=True, strict_compatibility=True)
+
+
+def test_saved_artifacts_independent_holdout_evaluation():
+    """Independently verify all 3 saved production artifacts on the disjoint held-out 15% test split."""
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+    from src.train_evaluate import create_stratified_splits
+
+    raw = load_raw_dataset(DATASET_PATH)
+    clean, _ = clean_raw_dataset(raw, drop_qa_rows=True)
+    _, _, df_test_a = create_stratified_splits(clean, random_state=42)
+    df_test_b = df_test_a[df_test_a["Aggregate rating"] > 0].reset_index(drop=True)
+
+    checks = [
+        ("best_rated_pipeline.joblib", df_test_b, False, 1.8, 4.9, 0.34, 0.25, 0.65),
+        ("best_coldstart_pipeline.joblib", df_test_b, True, 1.8, 4.9, 0.38, 0.29, 0.55),
+        ("best_full_pipeline.joblib", df_test_a, False, 0.0, 4.9, 0.30, 0.20, 0.96),
+    ]
+    for fname, df_eval, drop_votes, min_b, max_b, max_rmse, max_mae, min_r2 in checks:
+        pipe = load_pipeline(PROJECT_ROOT / "models" / fname, manifest_path=PROJECT_ROOT / "models" / "manifest.json", require_trusted_manifest=True)
+        inp = df_eval.drop(columns=["Votes"]) if drop_votes else df_eval
+        preds = pipe.predict(inp)
+        y_true = df_eval["Aggregate rating"].to_numpy(dtype=float)
+        rmse = float(np.sqrt(mean_squared_error(y_true, preds)))
+        mae = float(mean_absolute_error(y_true, preds))
+        r2 = float(r2_score(y_true, preds))
+        assert np.all(np.isfinite(preds))
+        assert float(np.min(preds)) >= min_b - 1e-9
+        assert float(np.max(preds)) <= max_b + 1e-9
+        assert rmse <= max_rmse, f"{fname} RMSE {rmse:.4f} > {max_rmse}"
+        assert mae <= max_mae, f"{fname} MAE {mae:.4f} > {max_mae}"
+        assert r2 >= min_r2, f"{fname} R2 {r2:.4f} < {min_r2}"
+
+
+def test_rest_api_health_predict_and_validation():
+    """Exercise live HTTP REST API (/health, /predict/{track}, validation 422, unknown track 404)."""
+    import threading
+    import urllib.error
+    import urllib.request
+    from src.api import create_api_server
+
+    server = create_api_server(host="127.0.0.1", port=0, models_dir=PROJECT_ROOT / "models")
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(f"{base}/health", timeout=5) as resp:
+            assert resp.status == 200
+            health = json.loads(resp.read().decode("utf-8"))
+            assert health["status"] == "ok"
+            assert set(health["tracks"].keys()) == {"track_b", "track_c", "track_a"}
+
+        sample = {
+            "Restaurant Name": "Bistro Meridian",
+            "Country Code": 1,
+            "City": "New Delhi",
+            "Locality": "Khan Market",
+            "Address": "14 Khan Market",
+            "Longitude": 77.227,
+            "Latitude": 28.600,
+            "Cuisines": "Continental, Italian",
+            "Average Cost for two": 1800,
+            "Currency": "Indian Rupees(Rs.)",
+            "Has Table booking": "Yes",
+            "Has Online delivery": "No",
+            "Is delivering now": "No",
+            "Price range": 3,
+            "Votes": 240,
+        }
+        for track in ("track_b", "track_c", "track_a"):
+            payload = {k: v for k, v in sample.items() if track != "track_c" or k != "Votes"}
+            req = urllib.request.Request(
+                f"{base}/predict/{track}",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                assert resp.status == 200
+                body = json.loads(resp.read().decode("utf-8"))
+                assert body["n_records"] == 1
+                assert len(body["predictions"]) == 1
+                assert 0.0 <= body["predictions"][0] <= 4.9
+
+        bad_req = urllib.request.Request(
+            f"{base}/predict/track_b",
+            data=json.dumps({"City": "New Delhi"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(bad_req, timeout=5)
+        assert exc_info.value.code == 422
+
+        missing_track = urllib.request.Request(
+            f"{base}/predict/unknown_track",
+            data=json.dumps(sample).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc_info2:
+            urllib.request.urlopen(missing_track, timeout=5)
+        assert exc_info2.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

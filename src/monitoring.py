@@ -20,6 +20,50 @@ PSI_BINS = 10
 PSI_ALERT_THRESHOLD = 0.2  # PSI > 0.2 indicates significant drift
 
 
+def _summarize_categorical_series(series: pd.Series) -> dict[str, Any]:
+    """Compute category frequencies and true missingness without stringifying NaNs."""
+    n_total = int(len(series))
+    if n_total == 0:
+        return {
+            "categories": [],
+            "proportions": [],
+            "n_categories": 0,
+            "missing_rate": 0.0,
+            "n_valid": 0,
+        }
+
+    non_null = series.dropna()
+    if pd.api.types.is_numeric_dtype(series) and len(non_null) > 0:
+        # Preserve integer-like category formatting (e.g. Country Code 1.0 -> "1") when NaN upcasts int to float
+        formatted = non_null.map(
+            lambda v: str(int(v)) if isinstance(v, (int, float, np.integer, np.floating)) and float(v).is_integer() else str(v)
+        )
+        cleaned = formatted.astype(str).str.strip()
+    else:
+        cleaned = non_null.astype(str).str.strip()
+
+    valid = cleaned[cleaned != ""]
+    n_valid = int(len(valid))
+    missing_rate = float(1.0 - (n_valid / n_total))
+    if n_valid == 0:
+        return {
+            "categories": [],
+            "proportions": [],
+            "n_categories": 0,
+            "missing_rate": missing_rate,
+            "n_valid": 0,
+        }
+
+    freq = valid.value_counts(normalize=True)
+    return {
+        "categories": freq.index.tolist(),
+        "proportions": freq.values.tolist(),
+        "n_categories": int(len(freq)),
+        "missing_rate": missing_rate,
+        "n_valid": n_valid,
+    }
+
+
 def _compute_psi(expected: np.ndarray, actual: np.ndarray, bins: int = PSI_BINS) -> tuple[float | None, str]:
     """Compute Population Stability Index between two numeric distributions using quantile bins.
 
@@ -110,20 +154,16 @@ def build_reference_profile(
         }
 
     # Categorical baselines
-    categorical_stats: dict[str, dict[str, float]] = {}
+    categorical_stats: dict[str, dict[str, Any]] = {}
     for col in MONITORED_CATEGORICAL_INPUTS:
         if col not in df_train.columns:
             continue
-        s = df_train[col].astype(str).str.strip()
-        valid = s[s != ""]
-        if len(valid) == 0:
-            continue
-        freq = valid.value_counts(normalize=True)
+        cat_stats = _summarize_categorical_series(df_train[col])
         categorical_stats[col] = {
-            "categories": freq.index.tolist(),
-            "proportions": freq.values.tolist(),
-            "n_categories": len(freq),
-            "missing_rate": float((s == "").mean() if "" in s.values else 0.0),
+            "categories": cat_stats["categories"],
+            "proportions": cat_stats["proportions"],
+            "n_categories": cat_stats["n_categories"],
+            "missing_rate": cat_stats["missing_rate"],
         }
 
     # Use held-out predictions for reference if available (more robust)
@@ -234,22 +274,27 @@ def monitor_inference_batch(
     for col in MONITORED_CATEGORICAL_INPUTS:
         if col not in df_raw.columns:
             continue
-        s = df_raw[col].astype(str).str.strip()
-        valid = s[s != ""]
-        if len(valid) == 0:
-            continue
-        freq = valid.value_counts(normalize=True)
+        cat_stats = _summarize_categorical_series(df_raw[col])
         categorical_summary[col] = {
-            "categories": freq.index.tolist(),
-            "proportions": freq.values.tolist(),
-            "n_categories": len(freq),
-            "missing_rate": float((s == "").mean() if "" in s.values else 0.0),
+            "categories": cat_stats["categories"],
+            "proportions": cat_stats["proportions"],
+            "n_categories": cat_stats["n_categories"],
+            "missing_rate": cat_stats["missing_rate"],
         }
 
         if col in ref_cat:
             ref = ref_cat[col]
+            miss_delta = cat_stats["missing_rate"] - ref.get("missing_rate", 0.0)
+            if miss_delta >= missing_delta_threshold:
+                drift_alerts.append(
+                    f"Missingness spike on '{col}': batch_rate={cat_stats['missing_rate']:.2%} vs ref={ref.get('missing_rate', 0.0):.2%}"
+                )
+
             ref_props = dict(zip(ref.get("categories", []), ref.get("proportions", [])))
-            act_props = {str(k): float(v) for k, v in freq.items()}
+            act_props = {
+                str(k): float(v)
+                for k, v in zip(cat_stats["categories"], cat_stats["proportions"])
+            }
             psi, psi_status = _compute_categorical_psi(ref_props, act_props)
             categorical_summary[col]["psi"] = psi
             categorical_summary[col]["psi_status"] = psi_status
