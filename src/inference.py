@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.metadata
 import json
 import platform
 import sys
+import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import joblib
 import numpy as np
 import pandas as pd
 
+from src.monitoring import monitor_inference_batch
 from src.preprocessing import (
     RestaurantFeatureEngineer,
     _country_city_keys,
@@ -25,6 +28,7 @@ from src.preprocessing import (
 
 ARTIFACT_SCHEMA_VERSION = "2.0.0"
 FEATURE_SCHEMA_VERSION = "2.0.0"
+VALID_COMPATIBILITY_POLICIES = frozenset({"warn", "fail_on_minor", "strict"})
 
 TRACKED_CORE_PACKAGES = ("numpy", "pandas", "scipy", "scikit-learn", "joblib")
 TRACKED_OPTIONAL_PACKAGES = ("xgboost", "lightgbm", "torch", "tensorflow")
@@ -68,8 +72,98 @@ def _major_minor(version_str: str) -> tuple[int, int] | None:
         return None
 
 
+def compute_file_sha256(path: str | Path) -> str:
+    """Compute hex-encoded SHA-256 checksum of a file on disk."""
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def compute_feature_schema_fingerprint(feature_names: Iterable[str]) -> str:
+    """Compute a deterministic SHA-256 fingerprint of ordered feature column names."""
+    payload = json.dumps([str(c) for c in feature_names], separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def sanitize_model_params(model: Any) -> dict[str, Any]:
+    """Extract JSON-serializable model configuration parameters when available."""
+    if model is None or not hasattr(model, "get_params"):
+        return {}
+    try:
+        raw_params = model.get_params(deep=False)
+    except Exception:
+        return {}
+    clean: dict[str, Any] = {}
+    for k, v in raw_params.items():
+        if isinstance(v, (str, int, float, bool)) or v is None:
+            clean[str(k)] = v
+        elif isinstance(v, (list, tuple)):
+            clean[str(k)] = [x if isinstance(x, (str, int, float, bool)) or x is None else str(x) for x in v]
+        else:
+            clean[str(k)] = str(v)
+    return clean
+
+
+def verify_artifact_checksum(
+    model_path: Path,
+    manifest_path: str | Path | None = None,
+    expected_sha256: str | None = None,
+    require_trusted_manifest: bool = False,
+) -> dict[str, Any]:
+    """Verify SHA-256 checksum BEFORE joblib.load() deserialization.
+
+    Trusted-Source Policy:
+    Joblib uses Python pickle serialization, which can execute arbitrary code when loading
+    untrusted files. Never load .joblib artifacts supplied by untrusted users. Verify artifact
+    checksums against `models/manifest.json` (or an explicit `expected_sha256`) prior to loading.
+    """
+    actual_sha = compute_file_sha256(model_path)
+
+    if expected_sha256 is not None:
+        if actual_sha.lower() != expected_sha256.strip().lower():
+            raise ValueError(
+                f"SHA-256 checksum mismatch for {model_path} BEFORE deserialization: "
+                f"expected {expected_sha256}, got {actual_sha}."
+            )
+        return {"verified": True, "source": "explicit_sha256", "sha256": actual_sha}
+
+    resolved_manifest = Path(manifest_path) if manifest_path is not None else model_path.parent / "manifest.json"
+    if resolved_manifest.exists():
+        manifest_data = json.loads(resolved_manifest.read_text(encoding="utf-8"))
+        artifacts = manifest_data.get("artifacts", {})
+        entry = artifacts.get(model_path.name)
+        if entry is not None:
+            manifest_sha = str(entry.get("sha256", "")).strip().lower()
+            if not manifest_sha or actual_sha.lower() != manifest_sha:
+                raise ValueError(
+                    f"SHA-256 checksum mismatch against trusted manifest {resolved_manifest} "
+                    f"for {model_path.name} BEFORE deserialization: expected {manifest_sha}, got {actual_sha}."
+                )
+            return {
+                "verified": True,
+                "source": str(resolved_manifest),
+                "sha256": actual_sha,
+            }
+
+    if require_trusted_manifest:
+        raise RuntimeError(
+            f"Trusted checksum verification required before joblib deserialization, but no "
+            f"manifest entry or expected_sha256 was found for {model_path}."
+        )
+
+    warnings.warn(
+        f"Loading joblib artifact '{model_path.name}' without a verified manifest checksum. "
+        "Trusted-Source Policy: joblib uses pickle and must NEVER be used on untrusted files.",
+        UserWarning,
+        stacklevel=3,
+    )
+    return {"verified": False, "source": None, "sha256": actual_sha}
+
+
 def collect_environment_metadata(model: Any = None) -> dict[str, Any]:
-    """Capture Python, package versions, and model identity for artifact compatibility checks."""
+    """Capture full Python/package versions and model configuration for compatibility checks."""
     pkg_versions: dict[str, str] = {}
     for pkg in TRACKED_CORE_PACKAGES + TRACKED_OPTIONAL_PACKAGES:
         try:
@@ -88,6 +182,7 @@ def collect_environment_metadata(model: Any = None) -> dict[str, Any]:
     if model is not None:
         meta["model_class"] = type(model).__name__
         meta["model_module"] = type(model).__module__
+        meta["model_params"] = sanitize_model_params(model)
     return meta
 
 
@@ -259,15 +354,18 @@ class RestaurantRatingPipeline:
         return bool(self.feature_engineer.include_votes)
 
     def compatibility_report(self) -> dict[str, Any]:
-        """Inspect artifact schema, feature schema, and runtime library versions."""
+        """Inspect artifact schema, feature fingerprint, and full Python/library versions."""
         runtime_env = collect_environment_metadata(self.model)
         artifact_env = self.metadata.get("environment") or {}
         warnings_list: list[str] = []
         critical_list: list[str] = []
+        minor_mismatches: list[str] = []
+        patch_mismatches: list[str] = []
 
         art_schema = self.metadata.get("artifact_schema_version") or artifact_env.get("artifact_schema_version")
         if art_schema is None:
             warnings_list.append("Artifact lacks explicit 'artifact_schema_version' metadata (legacy artifact).")
+            minor_mismatches.append("Missing artifact_schema_version metadata.")
         elif art_schema != ARTIFACT_SCHEMA_VERSION:
             critical_list.append(
                 f"Artifact schema version {art_schema!r} != runtime {ARTIFACT_SCHEMA_VERSION!r}."
@@ -281,13 +379,30 @@ class RestaurantRatingPipeline:
 
         if not hasattr(self.feature_engineer, "feature_names_out_"):
             critical_list.append("Feature engineer is missing 'feature_names_out_' attribute.")
+        else:
+            expected_fp = self.metadata.get("feature_schema_fingerprint")
+            actual_fp = compute_feature_schema_fingerprint(self.feature_engineer.feature_names_out_)
+            if expected_fp is None:
+                warnings_list.append("Artifact lacks 'feature_schema_fingerprint' metadata.")
+                minor_mismatches.append("Missing feature_schema_fingerprint metadata.")
+            elif expected_fp != actual_fp:
+                critical_list.append(
+                    f"Feature schema fingerprint mismatch: expected {expected_fp[:12]}, got {actual_fp[:12]}."
+                )
 
         art_py = artifact_env.get("python_version")
         run_py = runtime_env["python_version"]
         if art_py and art_py != run_py:
-            warnings_list.append(
-                f"Artifact built on Python {art_py}, running on Python {run_py}."
-            )
+            msg = f"Artifact built on Python {art_py}, running on Python {run_py}."
+            warnings_list.append(msg)
+            minor_mismatches.append(msg)
+        else:
+            art_py_full = artifact_env.get("python_full")
+            run_py_full = runtime_env["python_full"]
+            if art_py_full and art_py_full != run_py_full:
+                msg = f"Python patch version difference: artifact={art_py_full}, runtime={run_py_full}."
+                warnings_list.append(msg)
+                patch_mismatches.append(msg)
 
         art_pkgs = artifact_env.get("packages") or {}
         run_pkgs = runtime_env["packages"]
@@ -302,22 +417,31 @@ class RestaurantRatingPipeline:
             if pkg not in run_pkgs:
                 critical_list.append(f"Required model library '{pkg}' (built with {art_pkgs[pkg]}) is not installed.")
                 continue
-            art_mm = _major_minor(art_pkgs[pkg])
-            run_mm = _major_minor(run_pkgs[pkg])
+            art_ver = str(art_pkgs[pkg])
+            run_ver = str(run_pkgs[pkg])
+            art_mm = _major_minor(art_ver)
+            run_mm = _major_minor(run_ver)
             if art_mm is not None and run_mm is not None:
                 if art_mm[0] != run_mm[0]:
                     critical_list.append(
-                        f"Major version mismatch for '{pkg}': artifact={art_pkgs[pkg]}, runtime={run_pkgs[pkg]}."
+                        f"Major version mismatch for '{pkg}': artifact={art_ver}, runtime={run_ver}."
                     )
                 elif art_mm != run_mm:
-                    warnings_list.append(
-                        f"Minor version difference for '{pkg}': artifact={art_pkgs[pkg]}, runtime={run_pkgs[pkg]}."
-                    )
+                    msg = f"Minor version difference for '{pkg}': artifact={art_ver}, runtime={run_ver}."
+                    warnings_list.append(msg)
+                    minor_mismatches.append(msg)
+                elif art_ver != run_ver:
+                    msg = f"Patch version difference for '{pkg}': artifact={art_ver}, runtime={run_ver}."
+                    warnings_list.append(msg)
+                    patch_mismatches.append(msg)
 
         return {
             "compatible": len(critical_list) == 0,
+            "strictly_compatible": len(critical_list) == 0 and len(minor_mismatches) == 0 and len(patch_mismatches) == 0,
             "warnings": warnings_list,
             "critical_mismatches": critical_list,
+            "minor_mismatches": minor_mismatches,
+            "patch_mismatches": patch_mismatches,
             "artifact_env": artifact_env,
             "runtime_env": runtime_env,
         }
@@ -389,6 +513,25 @@ class RestaurantRatingPipeline:
             raise RuntimeError("Model produced non-finite predictions.")
         return preds
 
+    def predict_and_monitor(
+        self,
+        df: pd.DataFrame,
+        warn_unseen: bool = True,
+        log_path: str | Path | None = None,
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        """Run inference and emit a monitoring telemetry report with drift checks."""
+        t0 = time.perf_counter()
+        preds = self.predict(df, warn_unseen=warn_unseen)
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        report = monitor_inference_batch(
+            df_raw=df,
+            preds=preds,
+            latency_ms=latency_ms,
+            baseline=self.metadata.get("monitoring_baseline"),
+            log_path=log_path,
+        )
+        return preds, report
+
     def predict_with_details(self, df: pd.DataFrame, warn_unseen: bool = True) -> pd.DataFrame:
         """Return restaurant metadata alongside predicted score and descriptive rating tier."""
         preds = self.predict(df, warn_unseen=warn_unseen)
@@ -402,11 +545,33 @@ class RestaurantRatingPipeline:
         return out
 
 
-def load_pipeline(model_path: str | Path, strict_compatibility: bool = False) -> RestaurantRatingPipeline:
-    """Load a serialized RestaurantRatingPipeline artifact and validate runtime compatibility."""
+def load_pipeline(
+    model_path: str | Path,
+    strict_compatibility: bool = False,
+    compatibility_policy: str = "warn",
+    expected_sha256: str | None = None,
+    manifest_path: str | Path | None = None,
+    require_trusted_manifest: bool = False,
+) -> RestaurantRatingPipeline:
+    """Verify trusted SHA-256 checksum, load a serialized pipeline, and check runtime compatibility."""
+    if compatibility_policy not in VALID_COMPATIBILITY_POLICIES:
+        raise ValueError(
+            f"Unsupported compatibility_policy {compatibility_policy!r}; "
+            f"choose from {sorted(VALID_COMPATIBILITY_POLICIES)}."
+        )
+    effective_policy = "strict" if strict_compatibility else compatibility_policy
+
     path = Path(model_path)
     if not path.exists():
         raise FileNotFoundError(f"Saved pipeline artifact not found at: {path}")
+
+    checksum_info = verify_artifact_checksum(
+        model_path=path,
+        manifest_path=manifest_path,
+        expected_sha256=expected_sha256,
+        require_trusted_manifest=require_trusted_manifest,
+    )
+
     payload = joblib.load(path)
     if isinstance(payload, RestaurantRatingPipeline):
         pipeline = payload
@@ -434,10 +599,17 @@ def load_pipeline(model_path: str | Path, strict_compatibility: bool = False) ->
         raise ValueError(f"Unrecognized pipeline artifact structure in {path}")
 
     compat = pipeline.compatibility_report()
-    if strict_compatibility and not compat["compatible"]:
-        raise RuntimeError(
-            f"Artifact {path} failed strict compatibility checks: {compat['critical_mismatches']}"
-        )
+    compat["checksum_verification"] = checksum_info
+
+    if effective_policy == "strict":
+        blocking = compat["critical_mismatches"] + compat["minor_mismatches"] + compat["patch_mismatches"]
+        if blocking:
+            raise RuntimeError(f"Artifact {path} failed strict compatibility checks: {blocking}")
+    elif effective_policy == "fail_on_minor":
+        blocking = compat["critical_mismatches"] + compat["minor_mismatches"]
+        if blocking:
+            raise RuntimeError(f"Artifact {path} failed fail_on_minor compatibility checks: {blocking}")
+
     if not compat["compatible"]:
         warnings.warn(
             f"Artifact {path} compatibility critical issue(s): {compat['critical_mismatches']}",

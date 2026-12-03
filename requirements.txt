@@ -1,19 +1,15 @@
-# Direct project dependencies (portable across Windows, macOS, Linux, and Google Colab)
+# Core direct project dependencies (portable across Windows, macOS, Linux, and Google Colab)
+# For optional ML/DL frameworks, see pyproject.toml [project.optional-dependencies]:
+#   - boost: xgboost, lightgbm
+#   - dl: torch, tensorflow
+#   - explain: shap, matplotlib, seaborn, statsmodels
+#   - notebook: jupyter, ipykernel, nbformat, nbconvert
+#   - dev: pytest
+# Install all with: pip install -e .[boost,dl,explain,notebook,dev]
+# Install minimal inference only with: pip install -r requirements-inference.txt
+
 numpy>=2.0.0
 pandas>=2.2.0
 scipy>=1.14.0
 scikit-learn>=1.6.0
-xgboost>=2.1.0
-lightgbm>=4.5.0
-torch>=2.4.0
-tensorflow>=2.18.0
-shap>=0.46.0
-matplotlib>=3.9.0
-seaborn>=0.13.0
-statsmodels>=0.14.0
 joblib>=1.4.0
-jupyter>=1.1.0
-ipykernel>=6.29.0
-nbformat>=5.10.0
-nbconvert>=7.16.0
-pytest>=8.0.0

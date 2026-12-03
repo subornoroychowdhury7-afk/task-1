@@ -20,6 +20,7 @@ from src.inference import (
     collect_environment_metadata,
     load_pipeline,
     validate_inference_dataframe,
+    compute_feature_schema_fingerprint,
 )
 from src.models import (
     HAS_TENSORFLOW,
@@ -238,7 +239,13 @@ def test_inference_validation_and_roundtrip_serialization(tmp_path: Path):
     mdl = Ridge(alpha=1.0).fit(X_tr, clean_df["Aggregate rating"])
 
     pipe = RestaurantRatingPipeline(
-        feature_engineer=fe, model=mdl, model_name="Ridge", clip_min=0.0, clip_max=4.9
+        feature_engineer=fe, model=mdl, model_name="Ridge", clip_min=0.0, clip_max=4.9,
+        metadata={
+            "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
+            "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_schema_fingerprint": compute_feature_schema_fingerprint(fe.feature_names_out_),
+            "environment": collect_environment_metadata(mdl),
+        },
     )
     artifact_path = tmp_path / "test_pipe.joblib"
     joblib.dump(pipe, artifact_path)
@@ -528,6 +535,7 @@ def test_artifact_compatibility_metadata_and_strict_checks(tmp_path: Path):
         metadata={
             "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
             "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_schema_fingerprint": compute_feature_schema_fingerprint(fe.feature_names_out_),
             "environment": collect_environment_metadata(mdl),
         },
     )
@@ -546,6 +554,7 @@ def test_artifact_compatibility_metadata_and_strict_checks(tmp_path: Path):
         metadata={
             "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
             "feature_schema_version": FEATURE_SCHEMA_VERSION,
+            "feature_schema_fingerprint": compute_feature_schema_fingerprint(fe.feature_names_out_),
             "environment": bad_env,
         },
     )

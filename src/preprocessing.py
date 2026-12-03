@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+import warnings
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable
 
 import numpy as np
 import pandas as pd
@@ -15,11 +16,24 @@ from sklearn.model_selection import KFold
 from sklearn.neighbors import BallTree
 from sklearn.preprocessing import OneHotEncoder, OrdinalEncoder, StandardScaler, TargetEncoder
 
-QA_DUMMY_RESTAURANT_IDS = frozenset({18419884})  # "Test Restaruants for Medio" ("Test address", coords 34.0, 35.0)
+QA_DUMMY_RESTAURANT_IDS = frozenset({18419884})
+KNOWN_QA_SIGNATURES: tuple[dict[str, Any], ...] = (
+    {
+        "Restaurant ID": 18419884,
+        "Restaurant Name": "Test Restaruants for Medio",
+        "Address": "Test address, East of Kailash, New Delhi",
+        "Latitude": 35.0,
+        "Longitude": 34.0,
+    },
+)
 LEAKAGE_COLUMNS = ("Rating color", "Rating text")
 CONSTANT_COLUMNS = ("Switch to order menu",)
 IDENTIFIER_COLUMNS = ("Restaurant ID", "Locality Verbose")
 BINARY_YN_COLUMNS = ("Has Table booking", "Has Online delivery", "Is delivering now")
+VALID_TRUE_TOKENS = frozenset({"yes", "1", "true"})
+VALID_FALSE_TOKENS = frozenset({"no", "0", "false"})
+EXPECTED_RATING_COLORS = frozenset({"Dark Green", "Green", "Yellow", "Orange", "White", "Red"})
+EXPECTED_RATING_TEXTS = frozenset({"Excellent", "Very Good", "Good", "Average", "Poor", "Not rated"})
 
 EXPECTED_RAW_COLUMNS = (
     "Restaurant ID",
@@ -58,6 +72,7 @@ class AuditSummary:
     zero_coord_rows: int
     zero_cost_rows: int
     missing_cuisine_rows: int
+    qa_manual_review_rows: int = 0
 
 
 def load_raw_dataset(csv_path: str | Path) -> pd.DataFrame:
@@ -70,30 +85,237 @@ def load_raw_dataset(csv_path: str | Path) -> pd.DataFrame:
     return df
 
 
-def _normalize_binary_flag(series: pd.Series) -> np.ndarray:
-    """Convert Yes/No strings or 1/0/bool flags into integer 0/1 values."""
+def normalize_restaurant_name(series: pd.Series) -> pd.Series:
+    """Normalize restaurant names (lowercase + strip punctuation/whitespace) as a brand-proxy group key."""
+    return (
+        series.fillna("Unknown Restaurant")
+        .astype(str)
+        .str.lower()
+        .str.replace(r"[^a-z0-9]+", " ", regex=True)
+        .str.strip()
+        .replace("", "unknown restaurant")
+    )
+
+
+def inspect_largest_restaurant_name_groups(df: pd.DataFrame, top_n: int = 10) -> list[dict[str, Any]]:
+    """Summarize the largest normalized restaurant-name groups for manual inspection."""
+    norm_names = normalize_restaurant_name(df["Restaurant Name"])
+    tmp = pd.DataFrame({
+        "norm_name": norm_names,
+        "raw_name": df["Restaurant Name"].astype(str),
+        "city": df["City"].astype(str) if "City" in df.columns else "Unknown",
+    })
+    counts = tmp["norm_name"].value_counts().head(top_n)
+    groups = []
+    for norm_name, cnt in counts.items():
+        sub = tmp[tmp["norm_name"] == norm_name]
+        groups.append({
+            "normalized_name": str(norm_name),
+            "outlet_count": int(cnt),
+            "distinct_cities": int(sub["city"].nunique()),
+            "raw_variants": sorted(sub["raw_name"].unique().tolist())[:5],
+        })
+    return groups
+
+
+def _normalize_binary_flag(series: pd.Series, col_name: str = "binary_flag") -> np.ndarray:
+    """Strictly convert Yes/No, 1/0, or bool flags into integer 0/1; reject invalid values."""
+    if series.isna().any():
+        raise ValueError(f"Column '{col_name}' contains missing/NaN values where a binary Yes/No flag is required.")
     if pd.api.types.is_bool_dtype(series):
         return series.astype(int).to_numpy()
     if pd.api.types.is_numeric_dtype(series):
-        return (pd.to_numeric(series, errors="coerce").fillna(0) > 0).astype(int).to_numpy()
-    return series.astype(str).str.strip().str.lower().isin({"yes", "1", "true"}).astype(int).to_numpy()
+        arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
+        invalid_mask = np.isnan(arr) | ~np.isin(arr, [0.0, 1.0])
+        if invalid_mask.any():
+            bad_vals = series[invalid_mask].unique().tolist()[:5]
+            raise ValueError(f"Column '{col_name}' contains invalid numeric binary flag(s): {bad_vals}")
+        return arr.astype(int)
+
+    tokens = series.astype(str).str.strip().str.lower()
+    valid_tokens = VALID_TRUE_TOKENS | VALID_FALSE_TOKENS
+    invalid_mask = ~tokens.isin(valid_tokens)
+    if invalid_mask.any():
+        bad_vals = series[invalid_mask].unique().tolist()[:5]
+        raise ValueError(
+            f"Column '{col_name}' contains invalid binary value(s): {bad_vals}. "
+            f"Expected one of {sorted(valid_tokens)}."
+        )
+    return tokens.isin(VALID_TRUE_TOKENS).astype(int).to_numpy()
+
+
+def validate_raw_training_dataframe(df: pd.DataFrame, require_target: bool = True) -> dict[str, Any]:
+    """Strictly validate raw dataset schema, types, binary categories, and bounds prior to cleaning.
+
+    Distinguishes documented source anomalies (sentinel 0.0 coords, <=0 cost, missing Cuisines)
+    from invalid inputs (missing columns, invalid binary categories like 'Maybe', out-of-range
+    ratings/votes/price range/coordinates) and returns a structured pre-cleaning audit report.
+    """
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError(f"Expected pandas DataFrame, got {type(df).__name__}.")
+    if df.empty:
+        raise ValueError("Raw dataset is empty.")
+    if df.columns.duplicated().any():
+        raise ValueError(f"Raw dataset contains duplicate column(s): {df.columns[df.columns.duplicated()].tolist()}")
+
+    required_cols = list(EXPECTED_RAW_COLUMNS) if require_target else [
+        c for c in EXPECTED_RAW_COLUMNS if c not in ("Aggregate rating", "Rating color", "Rating text")
+    ]
+    missing_cols = [c for c in required_cols if c not in df.columns]
+    if missing_cols:
+        raise ValueError(f"Raw dataset is missing required column(s): {missing_cols}")
+
+    # Strict validation of binary Yes/No columns
+    for col in BINARY_YN_COLUMNS:
+        _normalize_binary_flag(df[col], col_name=col)
+
+    unexpected_categories: dict[str, list[str]] = {}
+    if "Switch to order menu" in df.columns:
+        _normalize_binary_flag(df["Switch to order menu"], col_name="Switch to order menu")
+        non_no = sorted(set(df["Switch to order menu"].astype(str).str.strip()) - {"No"})
+        if non_no:
+            unexpected_categories["Switch to order menu"] = non_no
+
+    # Numeric validations
+    for int_col in ("Country Code", "Votes", "Price range"):
+        raw = df[int_col]
+        if pd.api.types.is_bool_dtype(raw) or raw.apply(lambda v: isinstance(v, bool)).any():
+            raise ValueError(f"Column '{int_col}' must be integer numeric, got boolean.")
+        coerced = pd.to_numeric(raw, errors="coerce")
+        if coerced.isna().any():
+            raise ValueError(f"Column '{int_col}' contains missing or non-numeric values.")
+        arr = coerced.to_numpy(dtype=float)
+        if not np.all(np.isfinite(arr)) or (arr < 0).any() or not np.all(np.isclose(arr, np.round(arr), atol=1e-9)):
+            raise ValueError(f"Column '{int_col}' must contain non-negative finite integers.")
+
+    pr_vals = pd.to_numeric(df["Price range"], errors="coerce")
+    if not pr_vals.isin([1, 2, 3, 4]).all():
+        bad_pr = sorted(pr_vals[~pr_vals.isin([1, 2, 3, 4])].unique().tolist())
+        raise ValueError(f"Column 'Price range' must be in {{1, 2, 3, 4}}; found {bad_pr}")
+
+    # Coordinate bounds (allowing 0.0 / NaN as documented source anomalies)
+    lat = pd.to_numeric(df["Latitude"], errors="coerce")
+    lon = pd.to_numeric(df["Longitude"], errors="coerce")
+    if (df["Latitude"].notna() & lat.isna()).any() or (df["Longitude"].notna() & lon.isna()).any():
+        raise ValueError("Coordinate columns ('Latitude'/'Longitude') contain non-numeric strings.")
+    valid_lat = lat.dropna()
+    valid_lon = lon.dropna()
+    if ((valid_lat < -90.0) | (valid_lat > 90.0)).any():
+        raise ValueError("Column 'Latitude' contains values outside [-90, 90].")
+    if ((valid_lon < -180.0) | (valid_lon > 180.0)).any():
+        raise ValueError("Column 'Longitude' contains values outside [-180, 180].")
+
+    # Target rating bounds
+    target_stats: dict[str, float] = {}
+    if require_target:
+        rating = pd.to_numeric(df["Aggregate rating"], errors="coerce")
+        if rating.isna().any() or not np.all(np.isfinite(rating.to_numpy(dtype=float))):
+            raise ValueError("Target 'Aggregate rating' contains missing or non-finite values.")
+        if ((rating < 0.0) | (rating > 5.0)).any():
+            raise ValueError(
+                f"Target 'Aggregate rating' must lie within [0.0, 5.0]; "
+                f"found min={rating.min()}, max={rating.max()}."
+            )
+        target_stats = {
+            "min": float(rating.min()),
+            "max": float(rating.max()),
+            "mean": float(rating.mean()),
+            "zero_rate_pct": float((rating == 0.0).mean() * 100.0),
+        }
+
+        if "Rating color" in df.columns:
+            bad_colors = sorted(set(df["Rating color"].dropna().astype(str)) - EXPECTED_RATING_COLORS)
+            if bad_colors:
+                unexpected_categories["Rating color"] = bad_colors
+        if "Rating text" in df.columns:
+            bad_texts = sorted(set(df["Rating text"].dropna().astype(str)) - EXPECTED_RATING_TEXTS)
+            if bad_texts:
+                unexpected_categories["Rating text"] = bad_texts
+
+    if unexpected_categories:
+        warnings.warn(
+            f"Unexpected categories detected during raw audit: {unexpected_categories}",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    missing_pct = {
+        col: round(float(df[col].isna().mean() * 100.0), 4)
+        for col in df.columns
+        if df[col].isna().any()
+    }
+    cost = pd.to_numeric(df["Average Cost for two"], errors="coerce")
+    return {
+        "row_count": int(len(df)),
+        "column_count": int(df.shape[1]),
+        "missing_value_pct_by_col": missing_pct,
+        "documented_anomalies": {
+            "zero_or_na_coord_rows": int((lat.isna() | lon.isna() | (lat == 0) | (lon == 0)).sum()),
+            "zero_or_na_cost_rows": int((cost.isna() | (cost <= 0)).sum()),
+            "missing_cuisine_rows": int((df["Cuisines"].isna() | (df["Cuisines"].astype(str).str.strip() == "")).sum()),
+        },
+        "unexpected_categories": unexpected_categories,
+        "target_summary": target_stats,
+        "largest_normalized_name_groups": inspect_largest_restaurant_name_groups(df, top_n=10),
+    }
+
+
+def _match_qa_signatures(cleaned: pd.DataFrame) -> tuple[pd.Series, int]:
+    """Match confirmed multi-property QA signatures and warn on partial-signature ID collisions."""
+    qa_mask = pd.Series(False, index=cleaned.index)
+    manual_review_count = 0
+
+    if "Restaurant ID" not in cleaned.columns:
+        return qa_mask, manual_review_count
+
+    lat_num = pd.to_numeric(cleaned["Latitude"], errors="coerce")
+    lon_num = pd.to_numeric(cleaned["Longitude"], errors="coerce")
+    name_norm = cleaned["Restaurant Name"].fillna("").astype(str).str.strip().str.lower() if "Restaurant Name" in cleaned.columns else pd.Series("", index=cleaned.index)
+    addr_norm = cleaned["Address"].fillna("").astype(str).str.strip().str.lower() if "Address" in cleaned.columns else pd.Series("", index=cleaned.index)
+
+    for sig in KNOWN_QA_SIGNATURES:
+        id_match = cleaned["Restaurant ID"] == sig["Restaurant ID"]
+        name_match = name_norm == sig["Restaurant Name"].strip().lower()
+        addr_match = addr_norm == sig["Address"].strip().lower()
+        coord_match = (
+            lat_num.notna()
+            & lon_num.notna()
+            & np.isclose(lat_num.fillna(np.nan), sig["Latitude"], atol=1e-4)
+            & np.isclose(lon_num.fillna(np.nan), sig["Longitude"], atol=1e-4)
+        )
+        full_match = id_match & name_match & addr_match & coord_match
+        qa_mask = qa_mask | full_match
+
+        # Flag partial matches (e.g. same Restaurant ID but different name/address/coords) for manual review
+        partial_match = (id_match & ~full_match) | ((name_match & addr_match) & ~id_match)
+        if partial_match.any():
+            manual_review_count += int(partial_match.sum())
+            sample_ids = cleaned.loc[partial_match, "Restaurant ID"].tolist()[:5]
+            warnings.warn(
+                f"Row(s) with Restaurant ID {sample_ids} partially matched a QA signature but failed "
+                "full multi-property verification (ID + Name + Address + Coordinates); preserved for manual review.",
+                UserWarning,
+                stacklevel=3,
+            )
+
+    return qa_mask, manual_review_count
 
 
 def clean_raw_dataset(df: pd.DataFrame, drop_qa_rows: bool = True) -> tuple[pd.DataFrame, AuditSummary]:
     """Audit and normalize raw schema without fitting any split-dependent statistics.
 
-    - Flags and optionally removes known QA/dummy records (`Restaurant ID == 18419884`).
+    - Validates and optionally removes known QA/dummy records ONLY when the complete
+      multi-property QA signature (ID + Name + Address + Coordinates) matches; partial matches
+      emit a manual-review warning and are preserved.
     - Converts sentinel 0 coordinates and sentinel <=0 costs into `NaN` with explicit missingness flags.
+    - Strictly validates binary Yes/No columns (`Has Table booking`, `Has Online delivery`, `Is delivering now`).
     - Extracts deterministic non-leaky venue indicators from `Address` before dropping free-text columns.
     - Preserves missing `Cuisines` rows by filling with `"Unknown"` and adding `cuisines_was_missing`.
     """
     raw_rows = len(df)
     cleaned = df.copy()
 
-    if "Restaurant ID" in cleaned.columns:
-        qa_mask = cleaned["Restaurant ID"].isin(QA_DUMMY_RESTAURANT_IDS)
-    else:
-        qa_mask = pd.Series(False, index=cleaned.index)
+    qa_mask, qa_manual_review_rows = _match_qa_signatures(cleaned)
 
     qa_removed = int(qa_mask.sum()) if drop_qa_rows else 0
     if drop_qa_rows and qa_removed > 0:
@@ -133,9 +355,9 @@ def clean_raw_dataset(df: pd.DataFrame, drop_qa_rows: bool = True) -> tuple[pd.D
     cleaned["City"] = cleaned["City"].fillna("Unknown City").astype(str).str.strip()
     cleaned["Currency"] = cleaned["Currency"].fillna("Unknown Currency").astype(str).str.strip()
 
-    # Binary Yes/No columns -> 1/0
+    # Binary Yes/No columns -> 1/0 (strictly validated)
     for col in BINARY_YN_COLUMNS:
-        cleaned[col] = _normalize_binary_flag(cleaned[col])
+        cleaned[col] = _normalize_binary_flag(cleaned[col], col_name=col)
 
     # Deterministic structural cues from Address (no target leakage)
     addr = cleaned["Address"].fillna("").astype(str) if "Address" in cleaned.columns else pd.Series("", index=cleaned.index)
@@ -158,6 +380,7 @@ def clean_raw_dataset(df: pd.DataFrame, drop_qa_rows: bool = True) -> tuple[pd.D
         zero_coord_rows=zero_coord_rows,
         zero_cost_rows=zero_cost_rows,
         missing_cuisine_rows=missing_cuisine_rows,
+        qa_manual_review_rows=qa_manual_review_rows,
     )
     return cleaned, summary
 
@@ -614,14 +837,20 @@ class RestaurantFeatureEngineer(BaseEstimator, TransformerMixin):
         feature_cols["is_chain"] = (chain_counts > 1.0).astype(float)
         feature_cols["log_chain_outlets"] = np.log1p(chain_counts)
 
-        # Cuisine structure + top-K multi-hot encoding
+        # Cuisine structure + top-K multi-hot encoding (vectorized)
         cuisine_counts = np.asarray([0 if r == ["Unknown"] else len(r) for r in parsed_cuisines], dtype=float)
         feature_cols["cuisine_count"] = cuisine_counts
         feature_cols["is_multi_cuisine"] = (cuisine_counts > 1).astype(float)
-        cuisine_sets = [set(r) for r in parsed_cuisines]
-        for cname in self.top_cuisines_:
-            safe_col = "cuisine_" + re.sub(r"[^A-Za-z0-9]+", "_", cname).strip("_")
-            feature_cols[safe_col] = np.asarray([1.0 if cname in s else 0.0 for s in cuisine_sets], dtype=float)
+
+        # Vectorized multi-hot encoding for top-K cuisines
+        if self.top_cuisines_:
+            cuisine_df = pd.DataFrame({
+                f"cuisine_{re.sub(r'[^A-Za-z0-9]+', '_', cname).strip('_')}": [
+                    1.0 if cname in set(row) else 0.0 for row in parsed_cuisines
+                ] for cname in self.top_cuisines_
+            }, index=df.index)
+            for col in cuisine_df.columns:
+                feature_cols[col] = cuisine_df[col].to_numpy(dtype=float)
 
         # Cross-fitted Target Encodings (using composite geo keys)
         te_names = ["te_Country_Code", "te_Country_City", "te_Country_City_Locality", "te_primary_cuisine"]

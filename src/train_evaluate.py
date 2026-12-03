@@ -21,7 +21,10 @@ from src.inference import (
     FEATURE_SCHEMA_VERSION,
     RestaurantRatingPipeline,
     collect_environment_metadata,
+    compute_feature_schema_fingerprint,
+    compute_file_sha256,
 )
+from src.monitoring import build_reference_profile
 from src.models import (
     HAS_LIGHTGBM,
     HAS_TENSORFLOW,
@@ -38,10 +41,16 @@ from src.preprocessing import (
     clean_raw_dataset,
     load_raw_dataset,
     make_stratified_bins,
+    validate_raw_training_dataframe,
+    _country_city_keys,
 )
 
-warnings.filterwarnings("ignore", category=UserWarning)
-warnings.filterwarnings("ignore", category=FutureWarning)
+warnings.filterwarnings("ignore", category=UserWarning, module="sklearn")
+warnings.filterwarnings("ignore", category=FutureWarning, module="sklearn")
+warnings.filterwarnings("ignore", category=UserWarning, module="xgboost")
+warnings.filterwarnings("ignore", category=FutureWarning, module="xgboost")
+warnings.filterwarnings("ignore", category=UserWarning, module="lightgbm")
+warnings.filterwarnings("ignore", category=FutureWarning, module="lightgbm")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LINEAR_MODEL_NAMES = frozenset({"Linear Regression", "Ridge Regression (CV)"})
@@ -150,6 +159,15 @@ def run_benchmark_on_splits(
             seed=random_state,
             groups=df_test["Restaurant Name"],
         )
+        # City/Country cluster bootstrap for geographic generalization
+        cc_city_groups = _country_city_keys(df_test)
+        geo_cis = bootstrap_metric_ci(
+            y_test,
+            pred_test,
+            n_boot=1000,
+            seed=random_state,
+            groups=cc_city_groups,
+        )
 
         row = {
             "track": track_name,
@@ -178,6 +196,12 @@ def run_benchmark_on_splits(
             "brand_cluster_mae_ci95_high": group_cis["mae_ci95"][1],
             "brand_cluster_r2_ci95_low": group_cis["r2_ci95"][0],
             "brand_cluster_r2_ci95_high": group_cis["r2_ci95"][1],
+            "geo_cluster_rmse_ci95_low": geo_cis["rmse_ci95"][0],
+            "geo_cluster_rmse_ci95_high": geo_cis["rmse_ci95"][1],
+            "geo_cluster_mae_ci95_low": geo_cis["mae_ci95"][0],
+            "geo_cluster_mae_ci95_high": geo_cis["mae_ci95"][1],
+            "geo_cluster_r2_ci95_low": geo_cis["r2_ci95"][0],
+            "geo_cluster_r2_ci95_high": geo_cis["r2_ci95"][1],
             "train_sec": train_sec,
             "infer_ms": pred_ms,
         }
@@ -317,6 +341,64 @@ def run_group_cv_by_brand(
         "group_cv_r2_std",
     ]
     return summary.sort_values("group_cv_rmse_mean").reset_index(drop=True)
+
+
+def run_repeated_group_kfold_cv(
+    df_clean: pd.DataFrame,
+    include_votes: bool = True,
+    n_splits: int = 5,
+    n_repeats: int = 3,
+    random_state: int = 42,
+) -> pd.DataFrame:
+    """Run repeated GroupKFold CV grouped by Restaurant Name to eliminate single-split variance.
+
+    Unlike GroupShuffleSplit which randomly splits, GroupKFold ensures each group appears
+    in the test set exactly once per repeat, providing more stable generalization estimates.
+    """
+    y = df_clean["Aggregate rating"].to_numpy(dtype=float)
+    is_bimodal = (y == 0).any()
+    groups = df_clean["Restaurant Name"].astype(str)
+
+    cv_records = []
+    for repeat in range(n_repeats):
+        gkf = GroupKFold(n_splits=n_splits)
+        for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
+            df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
+            df_te = df_clean.iloc[te_idx].reset_index(drop=True)
+            y_tr = df_tr["Aggregate rating"].to_numpy(dtype=float)
+            y_te = df_te["Aggregate rating"].to_numpy(dtype=float)
+
+            fe = RestaurantFeatureEngineer(include_votes=include_votes, random_state=random_state + repeat * 100 + fold)
+            X_tr = fe.fit_transform(df_tr, y_tr)
+            X_te = fe.transform(df_te)
+
+            candidates = _build_cv_candidates(random_state=random_state + repeat * 100 + fold)
+            clip_lo = 0.0 if is_bimodal else 1.8
+            for name, mdl in candidates.items():
+                mdl.fit(X_tr, y_tr)
+                pred = np.clip(mdl.predict(X_te), clip_lo, 4.9)
+                m = compute_regression_metrics(y_te, pred)
+                cv_records.append({
+                    "repeat": repeat + 1,
+                    "fold": fold,
+                    "model": name,
+                    "rmse": m["rmse"],
+                    "mae": m["mae"],
+                    "r2": m["r2"],
+                })
+
+    cv_df = pd.DataFrame(cv_records)
+    summary = cv_df.groupby("model")[["rmse", "mae", "r2"]].agg(["mean", "std"]).reset_index()
+    summary.columns = [
+        "model",
+        "repeated_group_cv_rmse_mean",
+        "repeated_group_cv_rmse_std",
+        "repeated_group_cv_mae_mean",
+        "repeated_group_cv_mae_std",
+        "repeated_group_cv_r2_mean",
+        "repeated_group_cv_r2_std",
+    ]
+    return summary.sort_values("repeated_group_cv_rmse_mean").reset_index(drop=True)
 
 
 def run_chain_group_sensitivity(
@@ -517,6 +599,7 @@ def retrain_winner_on_train_val(
     metadata = {
         "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "feature_schema_fingerprint": compute_feature_schema_fingerprint(fe_tv.feature_names_out_),
         "selection_criterion": "val_rmse",
         "fitted_on": "train+val",
         "n_train_val_rows": int(len(df_tv)),
@@ -525,6 +608,7 @@ def retrain_winner_on_train_val(
         "frozen_test_mae": float(frozen_metrics["test_mae"]),
         "frozen_test_r2": float(frozen_metrics["test_r2"]),
         "environment": collect_environment_metadata(retrained),
+        "monitoring_baseline": build_reference_profile(df_tv, retrained.predict(X_tv)),
     }
     return RestaurantRatingPipeline(
         feature_engineer=fe_tv,
@@ -551,6 +635,11 @@ def main() -> None:
     model_dir.mkdir(parents=True, exist_ok=True)
 
     raw_df = load_raw_dataset(args.csv)
+    validation_report = validate_raw_training_dataframe(raw_df, require_target=True)
+    print(f"Raw data validation: {validation_report['row_count']} rows, "
+          f"{validation_report['column_count']} cols, "
+          f"missing cols: {sum(validation_report['missing_value_pct_by_col'].values())}%, "
+          f"unexpected categories: {list(validation_report['unexpected_categories'].keys())}")
     clean_df, audit = clean_raw_dataset(raw_df, drop_qa_rows=True)
     print(f"Audit: {audit}")
 
@@ -610,6 +699,10 @@ def main() -> None:
     group_cv_b = run_group_cv_by_brand(rated_df, include_votes=True, n_splits=5)
     group_cv_a = run_group_cv_by_brand(clean_df, include_votes=True, n_splits=5)
 
+    # Repeated GroupKFold CV (3 repeats x 5 folds = 15 splits per model) for stable brand generalization
+    repeated_group_cv_b = run_repeated_group_kfold_cv(rated_df, include_votes=True, n_splits=5, n_repeats=3)
+    repeated_group_cv_a = run_repeated_group_kfold_cv(clean_df, include_votes=True, n_splits=5, n_repeats=3)
+
     print("\n=== 5-FOLD ROW CV (RATED ONLY) ===")
     print(cv_b.round(4).to_string(index=False))
     print("\n=== 5-FOLD GROUP CV BY BRAND (RATED ONLY — UNSEEN BRANDS) ===")
@@ -618,6 +711,10 @@ def main() -> None:
     print(cv_a.round(4).to_string(index=False))
     print("\n=== 5-FOLD GROUP CV BY BRAND (FULL DATASET — UNSEEN BRANDS) ===")
     print(group_cv_a.round(4).to_string(index=False))
+    print("\n=== REPEATED 3x5-FOLD GROUP KFOLD (RATED ONLY — UNSEEN BRANDS, 15 SPLITS) ===")
+    print(repeated_group_cv_b.round(4).to_string(index=False))
+    print("\n=== REPEATED 3x5-FOLD GROUP KFOLD (FULL DATASET — UNSEEN BRANDS, 15 SPLITS) ===")
+    print(repeated_group_cv_a.round(4).to_string(index=False))
 
     # Repeated 5-split Chain Group Sensitivity Check & Diagnostic Ablations
     grp_metrics = run_chain_group_sensitivity(clean_df, n_splits=5)
@@ -663,6 +760,8 @@ def main() -> None:
     cv_b.to_csv(out_dir / "cv_5fold_rated.csv", index=False)
     group_cv_a.to_csv(out_dir / "group_cv_5fold_full.csv", index=False)
     group_cv_b.to_csv(out_dir / "group_cv_5fold_rated.csv", index=False)
+    repeated_group_cv_a.to_csv(out_dir / "repeated_group_cv_5fold_full.csv", index=False)
+    repeated_group_cv_b.to_csv(out_dir / "repeated_group_cv_5fold_rated.csv", index=False)
     slice_df.to_csv(out_dir / "slice_analysis_best_full.csv", index=False)
     perm_b_df.to_csv(out_dir / "permutation_importance_rated.csv", index=False)
     shap_b_df.to_csv(out_dir / "shap_importance_rated.csv", index=False)
@@ -708,6 +807,20 @@ def main() -> None:
     joblib.dump(full_pipe, model_dir / "best_full_pipeline.joblib")
     joblib.dump(rated_pipe, model_dir / "best_rated_pipeline.joblib")
     joblib.dump(coldstart_pipe, model_dir / "best_coldstart_pipeline.joblib")
+
+    # Generate trusted artifact manifest with SHA-256 checksums
+    manifest = {
+        "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
+        "feature_schema_version": FEATURE_SCHEMA_VERSION,
+        "artifacts": {
+            "best_full_pipeline.joblib": {"sha256": compute_file_sha256(model_dir / "best_full_pipeline.joblib")},
+            "best_rated_pipeline.joblib": {"sha256": compute_file_sha256(model_dir / "best_rated_pipeline.joblib")},
+            "best_coldstart_pipeline.joblib": {"sha256": compute_file_sha256(model_dir / "best_coldstart_pipeline.joblib")},
+        },
+    }
+    (model_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    print(f"Artifact manifest written to {model_dir / 'manifest.json'}")
 
     summary_payload = {
         "audit": audit.__dict__,
