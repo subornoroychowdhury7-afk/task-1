@@ -22,7 +22,7 @@ from src.train_evaluate import create_stratified_splits
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ARTIFACTS = {
-    "full": ("best_full_pipeline.joblib", False, False),
+    "full": ("best_full_pipeline.joblib", False, True),
     "rated": ("best_rated_pipeline.joblib", True, True),
     "coldstart": ("best_coldstart_pipeline.joblib", True, False),
 }
