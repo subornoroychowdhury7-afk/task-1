@@ -2,7 +2,7 @@
 
 [![CI — Tests & Portable Linux Verification](https://github.com/subornoroychowdhury7-afk/task-1/actions/workflows/ci.yml/badge.svg)](https://github.com/subornoroychowdhury7-afk/task-1/actions/workflows/ci.yml)
 
-A modular, leakage-free, and unit-tested **production-oriented ML pipeline** for **Cognifyz Technologies Machine Learning Internship — Task 1: Predict Restaurant Ratings**, supporting lightweight inference (`requirements-inference.txt`), an HTTP/JSON REST API (`src/api.py`) + container (`Dockerfile`), a Streamlit dashboard (`app.py`), local Python CLI training, automated Linux CI via GitHub Actions + `pytest`, Jupyter Notebook exploration, and Google Colab execution from a single canonical source implementation in [`src/`](src/). *(Scope note: this repository includes the training/evaluation pipeline, SHA-256 artifact integrity manifest, validated inference CLI, REST serving endpoint, Dockerfile, and lightweight diagnostic monitoring.)*
+A modular, leakage-free, and unit-tested **production-oriented ML pipeline** for **Cognifyz Technologies Machine Learning Internship — Task 1: Predict Restaurant Ratings**, supporting lightweight inference (`requirements-inference.txt`), a Streamlit dashboard (`app.py`), local Python CLI training, automated Linux CI via GitHub Actions + `pytest`, Jupyter Notebook exploration, and Google Colab execution from a single canonical source implementation in [`src/`](src/). *(Scope note: this repository includes the training/evaluation pipeline, SHA-256 artifact integrity manifest, validated inference CLI, and lightweight diagnostic monitoring.)*
 
 ---
 
@@ -56,12 +56,9 @@ task-1/
 ├── requirements.txt                           # Runtime dependencies for Streamlit Cloud & portable tabular inference
 ├── requirements-lock.txt                      # Windows (win_amd64, Py3.12) frozen snapshot (NOT cross-platform)
 ├── conda/environment.yml                      # Conda / Anaconda specification (kept out of root for fast Streamlit Cloud builds)
-├── Dockerfile                                 # Slim Python 3.12 container image serving src.api on port 8000
-├── .dockerignore                              # Container build context exclusions
 ├── LICENSE                                    # MIT License for repository code
 ├── src/
 │   ├── __init__.py
-│   ├── api.py                                 # Zero-dependency REST JSON server (/health, /predict/{track})
 │   ├── preprocessing.py                       # Cleaning, raw validation, Unicode name normalization & RestaurantFeatureEngineer
 │   ├── models.py                              # Optional-import model zoo, neural determinism & cluster bootstrap
 │   ├── train_evaluate.py                      # Portable CLI training, repeated GroupKFold, geo holdout CV & train+val retrain
@@ -97,7 +94,7 @@ conda env create -f conda/environment.yml
 conda activate cognifyz-task1-restaurant-ratings
 ```
 > **Dependency Strategy (`requirements-inference-linux.lock` vs `requirements-lock.txt` vs `requirements.txt`)**:
-> - **`requirements-inference-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) lockfile generated via `uv pip compile` and enforced in the Python 3.12 Linux inference CI job for reproducible container/server installs.
+> - **`requirements-inference-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) lockfile generated via `uv pip compile` and enforced in the Python 3.12 Linux inference CI job for reproducible inference installs.
 > - **`requirements-app-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) Streamlit runtime lockfile generated via `uv pip compile` and enforced in the `streamlit-app-linux` CI job.
 > - **`requirements-lock.txt`**: Platform-specific `uv pip compile` snapshot captured on **Windows (`win_amd64`, Python 3.12)** for exact Windows full-environment reproduction only.
 > - **`requirements.txt`**: Portable lower-bounded runtime specification consumed automatically by Streamlit Community Cloud (`app.py`).
@@ -146,15 +143,7 @@ new_restaurants = pd.DataFrame([{
 predictions = pipeline.predict(new_restaurants)
 print(predictions)
 ```
-For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the CLI entrypoint directly via `python -m src.inference`, or start the containerized/local REST inference server:
-```bash
-# Local REST API (GET /health, POST /predict/track_b | track_c | track_a)
-python -m src.api --host 127.0.0.1 --port 8000
-
-# Containerized serving with pinned Linux lockfile
-docker build -t task1-restaurant-api .
-docker run --rm -p 8000:8000 task1-restaurant-api
-```
+For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the validated inference CLI directly via `python -m src.inference`.
 
 ### 6. Streamlit Web Dashboard (Live App & Local Run)
 - **Live App**: [https://task001.streamlit.app/](https://task001.streamlit.app/)
