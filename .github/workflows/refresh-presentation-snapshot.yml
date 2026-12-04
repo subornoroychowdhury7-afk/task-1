@@ -1,0 +1,40 @@
+name: Refresh presentation evaluation snapshot
+
+on:
+  push:
+    branches:
+      - refresh-presentation-evaluation-snapshot
+    paths:
+      - "scripts/refresh_presentation_snapshot.py"
+      - ".github/workflows/refresh-presentation-snapshot.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-presentation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out branch
+        uses: actions/checkout@v4
+        with:
+          ref: refresh-presentation-evaluation-snapshot
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PowerPoint editor
+        run: python -m pip install --disable-pip-version-check "python-pptx>=0.6.23,<2"
+
+      - name: Update and verify presentation
+        run: python scripts/refresh_presentation_snapshot.py
+
+      - name: Commit refreshed presentation
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Task1_Restaurant_Rating_Presentation.pptx
+          git commit -m "Refresh presentation with latest evaluation results"
+          git push origin HEAD:refresh-presentation-evaluation-snapshot
