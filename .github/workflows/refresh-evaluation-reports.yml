@@ -1,0 +1,113 @@
+name: Refresh Full Evaluation Reports
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: evaluation-report-refresh
+  cancel-in-progress: false
+
+jobs:
+  regenerate-reports:
+    name: Full training, pooled OOF audit, and report refresh
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout main snapshot
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install the full reproducible training environment
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -e ".[boost,dl,explain,notebook,dev]"
+
+      - name: Regenerate all evaluation reports without touching tracked model artifacts
+        run: |
+          python -m src.train_evaluate \
+            --csv "Dataset .csv" \
+            --out-dir reports \
+            --model-dir "$RUNNER_TEMP/task1-model-artifacts"
+
+      - name: Validate pooled OOF coverage and residual report completeness
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          import numpy as np
+          import pandas as pd
+
+          reports = Path("reports")
+          checks = [
+              ("group_cv_5fold_rated.csv", "group_oof_rows", 7403),
+              ("repeated_group_cv_5fold_rated.csv", "repeated_group_oof_rows_mean", 7403),
+              ("geo_cv_5fold_rated.csv", "geo_oof_rows", 7403),
+          ]
+          for filename, rows_col, expected_rows in checks:
+              frame = pd.read_csv(reports / filename)
+              required = {rows_col}
+              if filename.startswith("group_cv"):
+                  required |= {"group_oof_rmse", "group_oof_mae", "group_oof_r2", "group_oof_groups"}
+              elif filename.startswith("repeated"):
+                  required |= {"repeated_group_oof_rmse_mean", "repeated_group_oof_mae_mean",
+                               "repeated_group_oof_r2_mean", "repeated_group_oof_rmse_std"}
+              else:
+                  required |= {"geo_oof_rmse", "geo_oof_mae", "geo_oof_r2", "geo_oof_cities"}
+              assert required.issubset(frame.columns), f"{filename}: missing {required - set(frame.columns)}"
+              assert np.allclose(frame[rows_col].to_numpy(dtype=float), expected_rows), (
+                  f"{filename}: OOF row coverage does not equal {expected_rows}"
+              )
+              numeric = frame[list(required - {rows_col})].select_dtypes(include=[np.number])
+              assert np.isfinite(numeric.to_numpy(dtype=float)).all(), f"{filename}: non-finite OOF metric"
+              print(f"{filename}: pooled OOF coverage verified ({expected_rows} rows)")
+
+          for track in ("full", "rated", "coldstart"):
+              path = reports / f"residual_diagnostics_best_{track}.csv"
+              frame = pd.read_csv(path)
+              assert not frame.empty and "All test rows" in set(frame["slice"]), path
+              assert {"rmse", "mae", "bias_pred_minus_actual", "p90_absolute_error",
+                      "within_0_50_pct"}.issubset(frame.columns), path
+              assert np.isfinite(frame[["rmse", "mae", "bias_pred_minus_actual",
+                                        "p90_absolute_error", "within_0_50_pct"]].to_numpy()).all(), path
+              print(f"{path}: residual and subgroup diagnostics verified")
+
+          summary = json.loads((reports / "summary.json").read_text(encoding="utf-8"))
+          assert summary["model_selection_criterion"] == "val_rmse"
+          print("Summary JSON validated; model selection remains validation-only.")
+          PY
+
+      - name: Commit regenerated report evidence to a review branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPORT_BRANCH="generated-evaluation-reports-${GITHUB_RUN_NUMBER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$REPORT_BRANCH"
+          git add reports/*.csv reports/summary.json
+          if git diff --cached --quiet; then
+            echo "No report changes detected; no commit created." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git commit -m "Refresh pooled OOF and residual evaluation reports"
+          git push origin "$REPORT_BRANCH"
+          {
+            echo "## Evaluation report refresh"
+            echo "Generated report branch: `$REPORT_BRANCH`"
+            echo "Only reports/*.csv and reports/summary.json were committed."
+            echo "No model artifacts were changed."
+          } >> "$GITHUB_STEP_SUMMARY"
