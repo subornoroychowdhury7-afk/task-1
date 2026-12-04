@@ -36,6 +36,7 @@ from src.train_evaluate import (
     run_repeated_group_kfold_cv,
     run_geographic_holdout_cv,
     run_chain_group_sensitivity,
+    compute_residual_diagnostics,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -658,3 +659,39 @@ def test_brand_group_cv_reports_pooled_oof_metrics(monkeypatch):
     assert np.isfinite(row["group_oof_rmse"])
     assert np.isfinite(row["group_oof_mae"])
     assert np.isfinite(row["group_oof_r2"])
+
+
+
+def test_residual_diagnostics_cover_all_rows_and_business_slices():
+    """Residual diagnostics should be finite, auditable, and descriptive only."""
+    df = _make_synthetic_df(80)
+    y_true = df["Aggregate rating"].to_numpy(dtype=float)
+    y_pred = np.clip(y_true + np.linspace(-0.2, 0.2, len(y_true)), 1.8, 4.9)
+
+    report = compute_residual_diagnostics(df, y_true, y_pred, "Track B — Rated quality")
+
+    assert not report.empty
+    assert set(report["track"]) == {"Track B — Rated quality"}
+    overall = report.loc[report["slice"] == "All test rows"].iloc[0]
+    assert overall["count"] == len(df)
+    assert np.isfinite(overall[["bias_pred_minus_actual", "rmse", "mae",
+                                "median_absolute_error", "p90_absolute_error",
+                                "within_0_25_pct", "within_0_50_pct"]].to_numpy(dtype=float)).all()
+    assert {"India (Country Code 1)", "International (Country Code != 1)"}.issubset(
+        set(report["slice"])
+    )
+    assert any(label.startswith("Price range ") for label in report["slice"])
+    assert np.isclose(report.loc[report["slice"] == "All test rows", "within_0_50_pct"].iloc[0], 100.0)
+
+
+def test_residual_diagnostics_reject_misaligned_or_nonfinite_inputs():
+    df = _make_synthetic_df(20)
+    y_true = df["Aggregate rating"].to_numpy(dtype=float)
+    y_pred = y_true.copy()
+
+    with pytest.raises(ValueError, match="identical row counts"):
+        compute_residual_diagnostics(df.iloc[:-1], y_true, y_pred, "test")
+
+    y_pred[0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        compute_residual_diagnostics(df, y_true, y_pred, "test")
