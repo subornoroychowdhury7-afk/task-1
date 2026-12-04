@@ -210,7 +210,7 @@ Run the interactive dashboard locally on Windows/macOS/Linux:
 pip install -r requirements.txt
 streamlit run app.py
 ```
-`app.py` integrates all three SHA-256-verified pipelines (`models/manifest.json`), single-restaurant prediction with coordinate map & validation error handling, batch CSV scoring with PSI drift monitoring (`src/monitoring.py`), and frozen benchmark/SHAP visualizations.
+`app.py` integrates all three SHA-256-verified frozen prediction pipelines (`models/manifest.json`), single-restaurant prediction with coordinate map and validation error handling, batch CSV scoring with PSI drift monitoring (`src/monitoring.py`), and the latest report-driven benchmark/SHAP views. The benchmark views identify the refreshed evaluation snapshot separately from the frozen artifacts used for live predictions.
 
 To deploy to **Streamlit Community Cloud**:
 1. Sign in at [share.streamlit.io](https://share.streamlit.io/) with GitHub.
@@ -219,7 +219,7 @@ To deploy to **Streamlit Community Cloud**:
 4. Click **Deploy!** (Streamlit Cloud installs `requirements.txt` and uses `.streamlit/config.toml`).
 5. After deployment, verify the app loads all three model artifacts and that the sidebar reports successful SHA-256 integrity checks and no critical compatibility errors.
 6. For an existing deployment, check its configured Python version before making changes. Do not delete the working app until a replacement deployment has been verified and its URL, secrets, and settings have been accounted for.
-7. Once live, add your deployed app URL and screenshots below.
+7. The currently configured deployment URL is listed above. After any replacement deployment, update the URL and screenshots only after verifying all three predictions, SHA-256 checks, and batch-scoring behavior.
 
 
 ### 7. Evaluator Walkthrough (Live Application; No Video Required)
