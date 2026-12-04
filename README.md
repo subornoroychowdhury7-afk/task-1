@@ -189,7 +189,13 @@ To deploy to **Streamlit Community Cloud**:
 
 ### 7. Evaluator Demo Walkthrough
 
-See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for a concise recording plan covering the live application, the three prediction tracks, batch CSV scoring, drift monitoring, and the repository's reproducibility evidence. The script is a recording guide, not a claim that a video has already been recorded. Add the final video URL here after recording and checking that it is publicly viewable by evaluators.
+See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for a concise recording plan covering the live application, the three prediction tracks, batch CSV scoring, drift monitoring, and the repository's reproducibility evidence. Generate deterministic 500-row demo files with:
+
+```bash
+python scripts/create_demo_batches.py --rows 500
+```
+
+Upload stable_batch_500.csv to demonstrate normal batch scoring and controlled_shift_batch_500.csv to demonstrate deliberate PSI alerts. The shifted file is a synthetic stress test, not evidence of naturally occurring production drift. The script is a recording guide, not a claim that a video has already been recorded. Add the final video URL here after recording and checking that it is publicly viewable by evaluators.
 
 
 ### 8. Google Colab
