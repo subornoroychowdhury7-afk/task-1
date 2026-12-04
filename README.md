@@ -12,7 +12,7 @@ All primary benchmarks use a stratified **70% / 15% / 15% row-level** Train / Va
 
 | Benchmark Track & Analytical Role | Validation-Selected Winner | Val RMSE | Test MSE | Test RMSE | Test MAE | Test $R^2$ | Brand-Cluster 95% CI ($R^2$) | Row 5-Fold CV $R^2$ | Brand-Grouped `GroupKFold` $R^2$ |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Track B — Primary Quality Benchmark** (`Aggregate rating > 0`, $n=7,403$) | **LightGBM** *(XGBoost: Test `0.3152`, $R^2$ `0.6689`)* | `0.3262` | `0.0998` | `0.3160` | `0.2362` | **`0.6674`** | `[0.6312, 0.6988]` | `0.6621 ± 0.0297` | `0.6195 ± 0.0377` *(3×5 rep. GroupKFold, XGB)* |
+| **Track B — Primary Quality Benchmark** (`Aggregate rating > 0`, $n=7,403$) | **LightGBM** *(XGBoost: Test `0.3152`, $R^2$ `0.6689`)* | `0.3262` | `0.0998` | `0.3160` | `0.2362` | **`0.6674`** | `[0.6312, 0.6988]` | `0.6621 ± 0.0297` | `0.6201 ± 0.0379` *(3×5 rep. GroupKFold, XGB)* |
 | **Track C — Pre-Launch Cold-Start** (No `Votes`, $n=7,403$) | **XGBoost** | `0.3690` | `0.1259` | `0.3549` | `0.2755` | **`0.5804`** | `[0.5426, 0.6158]` | — | `0.5275 ± 0.0293` *(3×5 rep. GroupKFold, XGB)* |
 | **Track A — Full-Dataset Benchmark** (Includes `0.0` Unrated, $n=9,550$) | **XGBoost** *(Hurdle: Test `0.2763`, $R^2$ `0.9666`)* | `0.2865` | `0.0768` | `0.2772` | `0.1834` | **`0.9664`** | `[0.9616, 0.9712]` | `0.9651 ± 0.0020` | `0.9611 ± 0.0049` *(5-fold GroupKFold)* |
 | **Repeated Unseen-Brand Sensitivity** (5-split `GroupShuffleSplit` by normalized `Restaurant Name`) | **XGBoost** (mean `1,909.2` unseen outlets/split) | — | — | `0.3096 ± 0.0115` (all) / `0.3512 ± 0.0129` (rated) | — | — | — | — | `0.9579 ± 0.0039` (all) / `0.6047 ± 0.0331` (rated) |
