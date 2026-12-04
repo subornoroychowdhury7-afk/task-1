@@ -497,6 +497,31 @@ def test_geographic_cv_reports_pooled_out_of_fold_metrics(monkeypatch):
     assert len(folds) == 3
 
 
+
+def test_categorical_psi_pools_sparse_reference_tail():
+    """Rare/unseen category sampling noise is pooled, while material tail growth remains detectable."""
+    from src.monitoring import _compute_categorical_psi
+
+    expected = {"Metro": 0.60, "Suburb": 0.30, **{f"SmallCity{i}": 0.001 for i in range(100)}}
+    stable_sample = {"Metro": 0.604, "Suburb": 0.298, **{f"SampledTail{i}": 0.00098 for i in range(100)}}
+    stable_psi, stable_status = _compute_categorical_psi(expected, stable_sample)
+    assert stable_status == "ok"
+    assert stable_psi is not None and stable_psi < 0.2
+
+    shifted_psi, shifted_status = _compute_categorical_psi(expected, {"Synthetic Drift City": 1.0})
+    assert shifted_status == "drift"
+    assert shifted_psi is not None and shifted_psi >= 0.2
+
+
+def test_categorical_psi_still_flags_constant_reference_shift():
+    """Pooling must not hide a categorical feature whose reference has only one category."""
+    from src.monitoring import _compute_categorical_psi
+
+    psi, status = _compute_categorical_psi({"OnlyCity": 1.0}, {"NewCity": 1.0})
+    assert psi is None
+    assert status == "constant_reference_shifted"
+
+
 def test_monitoring_categorical_missingness_not_stringified():
     """Missing values (None/NaN/pd.NA/empty) must count toward missing_rate and never become 'nan' categories."""
     df_ref = _make_synthetic_df(40)
