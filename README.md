@@ -18,12 +18,33 @@ All benchmarks use a strictly leakage-free stratified **70% / 15% / 15%** Train 
 | **Repeated Unseen-Brand Sensitivity** (5-split `GroupShuffleSplit` by normalized `Restaurant Name`) | **XGBoost** (mean `1,909.2` unseen outlets/split) | — | — | `0.3096 ± 0.0115` (all) / `0.3512 ± 0.0129` (rated) | — | — | — | — | `0.9579 ± 0.0039` (all) / `0.6047 ± 0.0331` (rated) |
 | **Geographic Holdout CV** (5-fold `GroupKFold` by `(Country Code, City)`, rated only) | **HistGradientBoosting** *(unseen cities)* | — | — | `0.3864 ± 0.0215` (rated) | `0.2893 ± 0.0118` | — | — | — | `0.4068 ± 0.1582` (unseen cities) |
 
+
+### Baseline Comparison (Frozen Test Split)
+
+A training-fold mean predictor (scikit-learn DummyRegressor with strategy="mean") is evaluated through the same benchmark pipeline and frozen test split. This establishes the minimum reference that each learned model must beat.
+
+| Track | Mean-baseline Test RMSE | Selected model | Model Test RMSE | RMSE reduction vs baseline | Model Test MAE | Model Test R² |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: |
+| **Track B — Rated quality** | 0.5479 | LightGBM | **0.3160** | **42.3%** | 0.2362 | 0.6674 |
+| **Track C — Cold-start** | 0.5479 | XGBoost | **0.3549** | **35.2%** | 0.2755 | 0.5804 |
+| **Track A — Full dataset** | 1.5122 | XGBoost | **0.2772** | **81.7%** | 0.1834 | 0.9664 |
+
+The baseline rows are already included in the frozen per-track CSV reports (Naive Mean Baseline). This table surfaces them for quick evaluator review. Track A's large improvement is not a like-for-like measure of rated-quality prediction because the full target contains the unrated/rated regime split described below; Track B remains the primary quality benchmark.
+
+
 ### Interpreting the Three Tracks & Group Validation Correctly
 1. **Why Track B (`R² = 0.6674`) is the Primary Quality Benchmark**: Across all `9,551` raw rows, **100.0%** of the `2,148` unrated restaurants (`Aggregate rating == 0.0`) have `Votes <= 3`, while **100.0%** of the `7,403` rated restaurants (`1.8`–`4.9`) have `Votes >= 4` with zero exceptions. Much of Track A's `R² = 0.9664` reflects detecting that exact rating-status threshold; Track B isolates true quality prediction among rated venues.
 2. **Why Track C (`R² = 0.5804`) Matters for New Openings**: `Votes` accrues only *after* customer engagement and cannot be assumed for a newly opening restaurant. Track C evaluates cold-start predictive accuracy solely from geography, cuisines, currency-normalized pricing, and operational attributes.
-3. **Why Brand-Grouped `GroupKFold` (`0.6195`) and Geographic Holdout CV (`0.4068`) Complement Row-Level CV (`0.6621`)**: Row-level CV can place outlets from the same restaurant chain in both training and validation folds. Shuffled repeated `GroupKFold` (`3 × 5` folds; note that the 3 repeats reuse the same dataset/groups rather than being 15 independent experiments, so both repeat-level `std` and fold-level dispersion plus per-fold audit logs `*_folds.csv` are saved) and `GroupShuffleSplit` by Unicode-normalized `Restaurant Name` strictly hold out entire restaurant-name groups for both **Track B** and **Track C** (`0.5275 ± 0.0293`). Separately, **Geographic Holdout CV** (`GroupKFold` by `(Country Code, City)`) evaluates generalization to entirely unseen cities—distinct from city/country cluster bootstrap CIs (`geo_cluster_*`), which estimate geographic cluster uncertainty on the row-split test set.
-   > **Important Limitation**: `Restaurant Name` is used as a *proxy* for real-world brand/chain identity because the dataset lacks an explicit chain identifier. Two unrelated restaurants may share a generic name (e.g., "Cafe Delhi"), and a single chain may use different naming conventions across outlets. Results labeled "unseen-brand generalization" should be interpreted as "unseen-restaurant-name-group generalization."
+3. **Why Brand-Grouped GroupKFold (0.6195) and Geographic Holdout CV complement Row-Level CV (0.6621)**: Row-level CV can place outlets from the same restaurant chain in both training and validation folds. Shuffled repeated GroupKFold (3 × 5 folds; the repeats reuse the same dataset/groups and are not 15 independent experiments) and GroupShuffleSplit by Unicode-normalized Restaurant Name hold out entire restaurant-name groups for Tracks B and C (0.5275 ± 0.0293). Geographic Holdout CV groups by (Country Code, City), so every evaluated city is excluded from that fold's training data.
+   > **Geographic evaluation caveat**: The frozen geographic fold file has highly unequal test sizes (313, 430, 391, 1,218, and 5,051 rows). Therefore, the currently reported 0.4068 ± 0.1582 is the unweighted mean and standard deviation of the five fold-level R² values; it is not a pooled out-of-fold R². The geographic CV implementation now also calculates pooled out-of-fold RMSE, MAE, and R² across all held-out rows (geo_oof_*) so the next full evaluation can report both macro-fold and row-pooled views. Do not compare the macro-fold R² directly with the row-level test R² as if they were the same estimand.
+   > **Brand-proxy limitation**: Restaurant Name is only a proxy for real-world chain identity because the dataset has no explicit chain identifier. Unrelated restaurants may share generic names, and a chain may use different naming conventions across outlets. Interpret these results as unseen-restaurant-name-group generalization.
 4. **Metric Scope & Uncertainty Clarification**: Conventional Adjusted $R^2$ is computed strictly for linear models (`LinearRegression`, `RidgeCV`), while nonlinear models are compared using RMSE, MAE, $R^2$, 5-fold row + restaurant-name-group cross-validation, and 95% bootstrap CIs. Note the distinction between **row-level bootstrap 95% CIs** (which assume independent rows) and **restaurant-name-cluster** / **geographic-cluster** bootstrap 95% CIs (which account for within-chain or within-city correlation); neither is a guaranteed prediction interval for an individual restaurant.
+
+
+### Validation Scope & What the Dataset Cannot Prove
+
+The supplied 9,551-row dataset has no observation date/time field and no separate external evaluation dataset is included. A defensible temporal holdout or external-dataset validation therefore cannot be claimed from the supplied material. The project instead reports (1) a stratified held-out test split, (2) restaurant-name-grouped validation, (3) unseen-city geographic GroupKFold, and (4) CI checks that reload the saved artifacts and evaluate them on the fixed held-out split. The last item verifies serialization and inference reproducibility; it is **not** independent external validation. A future external validation should use a separately sourced, permissioned dataset with compatible feature definitions and documented provenance.
+
 
 ---
 
@@ -165,7 +186,13 @@ To deploy to **Streamlit Community Cloud**:
 3. Click **Deploy!** (Streamlit Cloud automatically installs `requirements.txt` and uses `.streamlit/config.toml`).
 4. Once live, add your deployed app URL and screenshots below.
 
-### 7. Google Colab
+
+### 7. Evaluator Demo Walkthrough
+
+See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for a concise recording plan covering the live application, the three prediction tracks, batch CSV scoring, drift monitoring, and the repository's reproducibility evidence. The script is a recording guide, not a claim that a video has already been recorded. Add the final video URL here after recording and checking that it is publicly viewable by evaluators.
+
+
+### 8. Google Colab
 Open [Task1_Predict_Restaurant_Ratings.ipynb](Task1_Predict_Restaurant_Ratings.ipynb) in Google Colab and run **Runtime -> Run all**. Cell 1 clones this repository automatically and installs `.[boost,dl,explain,notebook,dev]` so the notebook executes the exact canonical `src/` pipeline.
 
 ---
