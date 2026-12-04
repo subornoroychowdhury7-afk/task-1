@@ -67,8 +67,12 @@ jobs:
           reports = Path("reports")
           checks = [
               ("group_cv_5fold_rated.csv", "group_oof_rows", 7403),
+              ("group_cv_5fold_full.csv", "group_oof_rows", 9550),
               ("repeated_group_cv_5fold_rated.csv", "repeated_group_oof_rows_mean", 7403),
+              ("repeated_group_cv_5fold_full.csv", "repeated_group_oof_rows_mean", 9550),
+              ("repeated_group_cv_5fold_coldstart.csv", "repeated_group_oof_rows_mean", 7403),
               ("geo_cv_5fold_rated.csv", "geo_oof_rows", 7403),
+              ("geo_cv_5fold_full.csv", "geo_oof_rows", 9550),
           ]
           for filename, rows_col, expected_rows in checks:
               frame = pd.read_csv(reports / filename)
