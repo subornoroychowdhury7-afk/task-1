@@ -17,3 +17,6 @@ __pycache__/
 Thumbs.db
 .vscode/
 .idea/
+
+# Locally generated evaluator demo batches (derived from the supplied dataset)
+demo_data/

@@ -496,10 +496,12 @@ def run_geographic_holdout_cv(
     random_state: int = 42,
     return_fold_details: bool = False,
 ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
-    """Run GroupKFold CV grouped by (Country Code, City) to measure unseen-city generalization.
+    """Evaluate unseen-city generalization with fold-macro and pooled OOF metrics.
 
-    This evaluates whether the model can predict ratings for entirely new cities,
-    with preprocessing fitted only on training cities.
+    GroupKFold holds out complete (Country Code, City) groups, and preprocessing is
+    fitted only on each fold's training cities. The summary retains unweighted
+    fold mean/std metrics (geo_cv_*) and adds pooled row-level OOF metrics
+    (geo_oof_*) so unequal fold sizes are visible rather than silently averaged.
     """
     from src.preprocessing import _country_city_keys
     y = df_clean["Aggregate rating"].to_numpy(dtype=float)
@@ -508,6 +510,10 @@ def run_geographic_holdout_cv(
     gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
 
     cv_records = []
+    # Retain one out-of-fold prediction per row to calculate pooled metrics.
+    # Macro-averaging fold R² weights a small city fold the same as a large one.
+    oof_true: dict[str, list[np.ndarray]] = {}
+    oof_pred: dict[str, list[np.ndarray]] = {}
     for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
         df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
         df_te = df_clean.iloc[te_idx].reset_index(drop=True)
@@ -526,6 +532,8 @@ def run_geographic_holdout_cv(
             mdl.fit(X_tr, y_tr)
             pred = np.clip(mdl.predict(X_te), clip_lo, 4.9)
             m = compute_regression_metrics(y_te, pred)
+            oof_true.setdefault(name, []).append(y_te.copy())
+            oof_pred.setdefault(name, []).append(np.asarray(pred, dtype=float).copy())
             cv_records.append({
                 "fold": fold,
                 "model": name,
@@ -549,6 +557,20 @@ def run_geographic_holdout_cv(
         "geo_cv_r2_mean",
         "geo_cv_r2_std",
     ]
+    pooled_rows = []
+    for name in oof_true:
+        y_oof = np.concatenate(oof_true[name])
+        pred_oof = np.concatenate(oof_pred[name])
+        pooled = compute_regression_metrics(y_oof, pred_oof)
+        pooled_rows.append({
+            "model": name,
+            "geo_oof_rows": int(len(y_oof)),
+            "geo_oof_cities": int(groups.nunique()),
+            "geo_oof_rmse": pooled["rmse"],
+            "geo_oof_mae": pooled["mae"],
+            "geo_oof_r2": pooled["r2"],
+        })
+    summary = summary.merge(pd.DataFrame(pooled_rows), on="model", how="left", validate="one_to_one")
     summary = summary.sort_values("geo_cv_rmse_mean").reset_index(drop=True)
     if return_fold_details:
         return summary, cv_df
