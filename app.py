@@ -666,18 +666,24 @@ def _render_batch_prediction_tab(
 
 
 def _render_benchmarks_tab(reports: dict[str, Any]) -> None:
-    st.subheader("Frozen Benchmark Results & Feature Interpretability")
+    st.subheader("Latest Evaluation Reports & Feature Interpretability")
     st.caption(
         "Validation metrics guide model selection. Test metrics come from the held-out test set and are reported separately."
+    )
+    st.info(
+        "These benchmark tables and SHAP results come from the latest full evaluation refresh. "
+        "They may describe a newer validation-selected candidate than the frozen model artifacts "
+        "used for live predictions. The sidebar identifies the actual loaded prediction model and "
+        "its frozen test metrics."
     )
 
     summary = reports.get("summary")
     if summary:
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Track B Winner (Rated)", summary.get("best_rated_model", "LightGBM"))
-        c2.metric("Track C Winner (Cold-Start)", summary.get("best_coldstart_model", "XGBoost"))
-        c3.metric("Track A Winner (Full)", summary.get("best_full_model", "XGBoost"))
-        c4.metric("SHAP Explained Model", summary.get("shap_model_explained", "LightGBM"))
+        c1.metric("Refresh-Run Track B Winner", summary.get("best_rated_model", "N/A"))
+        c2.metric("Refresh-Run Track C Winner", summary.get("best_coldstart_model", "N/A"))
+        c3.metric("Refresh-Run Track A Winner", summary.get("best_full_model", "N/A"))
+        c4.metric("Refresh-Run SHAP Model", summary.get("shap_model_explained", "N/A"))
 
     track_b = reports.get("track_b")
     if track_b is not None and not track_b.empty:
@@ -723,7 +729,10 @@ def _render_benchmarks_tab(reports: dict[str, Any]) -> None:
 
     shap_b = reports.get("shap_b")
     if shap_b is not None and not shap_b.empty:
-        st.markdown("#### Top 15 Feature Associations (SHAP `TreeExplainer` on LightGBM)")
+        shap_model_name = (
+            summary.get("shap_model_explained", "selected tree model") if summary else "selected tree model"
+        )
+        st.markdown(f"#### Top 15 Feature Associations (SHAP `TreeExplainer` on {shap_model_name})")
         st.caption(
             "Mean absolute SHAP values summarize how much each feature shifts model output across examples. "
             "They describe associations, not causes or an individual prediction's uncertainty."
