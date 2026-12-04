@@ -103,22 +103,54 @@ def _compute_categorical_psi(
     expected_props: dict[str, float],
     actual_props: dict[str, float],
     alert_threshold: float = PSI_ALERT_THRESHOLD,
+    min_expected_share: float = 0.01,
 ) -> tuple[float | None, str]:
-    """Compute PSI for categorical variables from normalized category probability maps.
+    """Compute categorical PSI while pooling sparse reference categories.
 
-    Returns (psi_value, status). Never masks calculation failures or constant-reference shifts as 0.0.
+    Categories below the minimum reference share are pooled into one tail
+    bucket. Actual categories absent from the reference, and known-but-rare
+    categories, enter that same bucket. This prevents ordinary sampling
+    variation across a long categorical tail from dominating PSI, while a
+    material increase in tail/unseen-category mass remains detectable.
+
+    A genuinely constant reference that changes to another category is still
+    reported as constant_reference_shifted rather than being smoothed to zero.
     """
     try:
         if not expected_props or not actual_props:
             return None, "empty_input"
+        if not 0.0 <= min_expected_share < 1.0:
+            raise ValueError("min_expected_share must be in [0, 1).")
         if len(expected_props) == 1 and set(actual_props.keys()) != set(expected_props.keys()):
             return None, "constant_reference_shifted"
 
-        all_cats = set(expected_props.keys()) | set(actual_props.keys())
+        tail_key = "__OTHER_RARE_OR_UNSEEN__"
+        if tail_key in expected_props or tail_key in actual_props:
+            raise ValueError(f"Reserved categorical PSI bucket {tail_key!r} is present in input.")
+
+        retained = {
+            str(cat): float(prop)
+            for cat, prop in expected_props.items()
+            if float(prop) >= min_expected_share
+        }
+        rare_expected = sum(
+            float(prop) for prop in expected_props.values()
+            if float(prop) < min_expected_share
+        )
+        grouped_expected = dict(retained)
+        if rare_expected > 0.0:
+            grouped_expected[tail_key] = rare_expected
+
+        grouped_actual: dict[str, float] = {}
+        for cat, prop in actual_props.items():
+            key = str(cat) if str(cat) in retained else tail_key
+            grouped_actual[key] = grouped_actual.get(key, 0.0) + float(prop)
+
+        all_cats = set(grouped_expected) | set(grouped_actual)
         psi = 0.0
         for cat in all_cats:
-            exp_pct = max(float(expected_props.get(cat, 0.0)), 1e-6)
-            act_pct = max(float(actual_props.get(cat, 0.0)), 1e-6)
+            exp_pct = max(float(grouped_expected.get(cat, 0.0)), 1e-6)
+            act_pct = max(float(grouped_actual.get(cat, 0.0)), 1e-6)
             psi += (act_pct - exp_pct) * np.log(act_pct / exp_pct)
 
         if not np.isfinite(psi):
