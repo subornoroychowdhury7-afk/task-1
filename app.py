@@ -317,10 +317,11 @@ def _render_single_prediction_tab(
     st.subheader("Predict Rating for a Single Restaurant")
 
     preset_name = st.selectbox(
-        "Load a sample restaurant preset",
+        "Demonstration example",
         options=list(PRESET_RESTAURANTS.keys()),
         index=0,
     )
+    st.caption("These presets are demonstration examples with representative and unseen-category inputs.")
     preset = PRESET_RESTAURANTS[preset_name]
 
     with st.form("single_prediction_form"):
@@ -666,6 +667,9 @@ def _render_batch_prediction_tab(
 
 def _render_benchmarks_tab(reports: dict[str, Any]) -> None:
     st.subheader("Frozen Benchmark Results & Feature Interpretability")
+    st.caption(
+        "Validation metrics guide model selection. Test metrics come from the held-out test set and are reported separately."
+    )
 
     summary = reports.get("summary")
     if summary:
@@ -720,6 +724,10 @@ def _render_benchmarks_tab(reports: dict[str, Any]) -> None:
     shap_b = reports.get("shap_b")
     if shap_b is not None and not shap_b.empty:
         st.markdown("#### Top 15 Feature Associations (SHAP `TreeExplainer` on LightGBM)")
+        st.caption(
+            "Mean absolute SHAP values summarize how much each feature shifts model output across examples. "
+            "They describe associations, not causes or an individual prediction's uncertainty."
+        )
         top15 = shap_b.head(15).copy()
         st.bar_chart(top15.set_index("feature")[["mean_abs_shap"]], height=300)
 

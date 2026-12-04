@@ -105,6 +105,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-app-linux.lock pytest
 
+      - name: Verify deployed Python and artifact compatibility
+        run: |
+          python - <<'PY'
+          import sys
+          from pathlib import Path
+          from src.inference import load_pipeline
+
+          assert sys.version_info[:2] == (3, 12), f"Expected Python 3.12, got {sys.version}"
+          for name in (
+              "best_rated_pipeline.joblib",
+              "best_full_pipeline.joblib",
+              "best_coldstart_pipeline.joblib",
+          ):
+              pipe = load_pipeline(
+                  Path("models") / name,
+                  manifest_path=Path("models") / "manifest.json",
+                  require_trusted_manifest=True,
+                  compatibility_policy="warn",
+              )
+              report = pipe.compatibility_report()
+              assert not report["critical_mismatches"], (name, report["critical_mismatches"])
+              assert not report["warnings"], (name, report["warnings"])
+              print(f"{name}: compatible with Python {sys.version_info.major}.{sys.version_info.minor}")
+          PY
+
       - name: Run Streamlit AppTest verification on Linux
         run: pytest -v tests/test_app.py
 

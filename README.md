@@ -186,8 +186,11 @@ streamlit run app.py
 To deploy to **Streamlit Community Cloud**:
 1. Sign in at [share.streamlit.io](https://share.streamlit.io/) with GitHub.
 2. Click **New app**, select repository `subornoroychowdhury7-afk/task-1`, branch `main`, and main file path `app.py`.
-3. Click **Deploy!** (Streamlit Cloud automatically installs `requirements.txt` and uses `.streamlit/config.toml`).
-4. Once live, add your deployed app URL and screenshots below.
+3. In **Advanced settings**, select **Python 3.12**. The saved model artifacts were built and validated with Python 3.12, and the pinned runtime dependencies in `requirements.txt` match the tracked Python 3.12 application lockfile.
+4. Click **Deploy!** (Streamlit Cloud installs `requirements.txt` and uses `.streamlit/config.toml`).
+5. After deployment, verify the app loads all three model artifacts and that the sidebar reports successful SHA-256 integrity checks and no critical compatibility errors.
+6. For an existing deployment, check its configured Python version before making changes. Do not delete the working app until a replacement deployment has been verified and its URL, secrets, and settings have been accounted for.
+7. Once live, add your deployed app URL and screenshots below.
 
 
 ### 7. Evaluator Demo Walkthrough

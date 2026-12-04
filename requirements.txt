@@ -1,13 +1,11 @@
-# Runtime dependencies for Streamlit Community Cloud & portable inference/tabular models
-# (No PyTorch, TensorFlow, or Jupyter required for app.py or saved pipeline inference.)
-# For full training/DL/SHAP/notebook extras, install: pip install -e ".[boost,dl,explain,notebook,dev,app]"
-# For minimal CLI inference without Streamlit, see: requirements-inference.txt
-
-numpy>=2.0.0
-pandas>=2.2.0
-scipy>=1.14.0
-scikit-learn>=1.6.0
-joblib>=1.4.0
-xgboost>=2.1.0
-lightgbm>=4.5.0
-streamlit>=1.40.0
+# Runtime dependencies for Streamlit Community Cloud and saved pipeline inference.
+# Keep the tracked serialization libraries aligned with the artifact metadata in
+# models/*.joblib. Deploy the app with Python 3.12 selected in Community Cloud.
+numpy==2.5.5
+pandas==3.1.2
+scipy==1.18.1
+scikit-learn==1.9.1
+joblib==1.6.0
+xgboost==3.4.1
+lightgbm==4.7.0
+streamlit==1.68.0
