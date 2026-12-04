@@ -150,7 +150,7 @@ For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_cold
 
 | Track B — Rated Quality (`LightGBM`) | Track C — Cold-Start (`XGBoost`, No Votes) | Track A — Full Dataset (`XGBoost`) |
 | :---: | :---: | :---: |
-| ![Track B Live Prediction](reports/figures/streamlit_track_b.jpg) | ![Track C Live Prediction](reports/figures/streamlit_track_c.jpg) | ![Track A Live Prediction](reports/figures/streamlit_track_a.jpg) |
+| ![Track B Live Prediction](reports/figures/streamlit_track_b_2026-12-04.png) | ![Track C Live Prediction](reports/figures/streamlit_track_c_2026-12-04.png) | ![Track A Live Prediction](reports/figures/streamlit_track_a_2026-12-04.png) |
 
 Run the interactive dashboard locally on Windows/macOS/Linux:
 ```bash
