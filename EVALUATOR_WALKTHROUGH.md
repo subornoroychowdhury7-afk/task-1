@@ -1,0 +1,59 @@
+# Evaluator Walkthrough (No Recording Required)
+
+**Live application:** https://task001.streamlit.app/  
+**Source repository:** https://github.com/subornoroychowdhury7-afk/task-1
+
+This guide lets an evaluator inspect the working application and supporting evidence directly. No video or screen recording is required.
+
+## 1. Verify the project and reproducibility
+
+1. Open the repository README and review the three prediction tracks and their separate intended use cases.
+2. Open **Actions** and confirm the latest workflow on `main` completed successfully.
+3. Review the test suite under `tests/`, the canonical implementation under `src/`, and the saved-artifact manifest at `models/manifest.json`.
+4. Review the validation-scope caveat: the supplied dataset has no timestamp or independent external dataset, so temporal and external validation are not claimed.
+
+## 2. Inspect the live application
+
+Open the Streamlit application and confirm that all three saved pipelines load with successful integrity/compatibility checks.
+
+- **Track B — Rated quality:** use a restaurant with a valid Votes value. This is the primary quality-prediction benchmark.
+- **Track C — Cold start:** select the no-Votes pipeline and provide the remaining required restaurant attributes. This models the pre-launch scenario.
+- **Track A — Full dataset:** inspect the all-record prediction track. Its high R² must be interpreted carefully because the dataset contains a strong rated/unrated regime split.
+
+A single prediction demonstrates inference functionality, not predictive accuracy. Accuracy claims should come from the held-out and cross-validation reports.
+
+## 3. Inspect batch scoring and monitoring
+
+Generate the demonstration CSVs from the repository root:
+
+```bash
+python scripts/create_demo_batches.py --rows 500
+```
+
+Upload `demo_data/stable_batch_500.csv` for ordinary batch scoring. Then upload `demo_data/controlled_shift_batch_500.csv` to inspect the controlled distribution-shift alerts.
+
+The second batch is deliberately synthetic. It tests whether the monitoring logic detects known changes; it is not evidence of naturally occurring production drift or model accuracy degradation. PSI measures distribution shift, not model performance.
+
+## 4. Inspect model quality and limitations
+
+Prioritize these repository artifacts:
+
+- `reports/track_b_rated_metrics.csv`: primary rated-quality benchmark and model comparison.
+- `reports/repeated_group_cv_5fold_rated.csv`: repeated unseen-restaurant-name grouped evaluation.
+- `reports/geo_cv_5fold_rated.csv`: unseen-city geographic evaluation.
+- `reports/slice_analysis_best_rated.csv`: held-out performance across geography and price ranges.
+- `reports/residual_diagnostics_best_rated.csv`: held-out bias, RMSE, MAE, median and 90th-percentile absolute error, and within-tolerance rates.
+- `reports/summary.json`: compact machine-readable evaluation summary.
+- `reports/presentation_text_audit.md`: extracted editable slide text for checking that the presentation agrees with the final benchmark and validation caveats.
+
+Use pooled OOF columns when comparing grouped evaluation with unequal fold sizes. Fold-macro metrics give each fold equal weight; pooled OOF metrics combine held-out predictions row by row. Repeated GroupKFold repeats reuse the same dataset and groups and are not independent experiments.
+
+## 5. Interpretation checklist
+
+- Track B is the primary rated-quality benchmark; do not substitute Track A's R² for it.
+- Track C measures a no-Votes cold-start scenario.
+- Restaurant-name grouping is a proxy for chain identity, not a verified chain identifier.
+- Geographic holdout tests unseen `(Country Code, City)` groups.
+- The fixed test split, grouped CV, and CI artifact checks are distinct evidence types.
+- Do not claim temporal validation, independent external validation, causal feature effects, or production accuracy monitoring from the supplied data.
+

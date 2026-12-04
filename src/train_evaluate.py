@@ -692,6 +692,68 @@ def compute_slice_analysis(df_test: pd.DataFrame, y_test: np.ndarray, y_pred: np
     return pd.DataFrame(slices)
 
 
+def compute_residual_diagnostics(
+    df_test: pd.DataFrame,
+    y_test: np.ndarray,
+    y_pred: np.ndarray,
+    track_label: str,
+) -> pd.DataFrame:
+    """Summarize held-out residuals overall and across predeclared business slices.
+
+    Positive bias means over-prediction (prediction - actual). These are descriptive
+    test-set diagnostics, not additional model-selection criteria.
+    """
+    y_true = np.asarray(y_test, dtype=float).reshape(-1)
+    pred = np.asarray(y_pred, dtype=float).reshape(-1)
+    if len(df_test) != len(y_true) or len(y_true) != len(pred):
+        raise ValueError("df_test, y_test, and y_pred must have identical row counts")
+    if not np.isfinite(y_true).all() or not np.isfinite(pred).all():
+        raise ValueError("Residual diagnostics require finite actual and predicted values")
+
+    masks: list[tuple[str, np.ndarray]] = [("All test rows", np.ones(len(y_true), dtype=bool))]
+    if "Country Code" in df_test:
+        country = df_test["Country Code"].to_numpy()
+        masks.extend([
+            ("India (Country Code 1)", country == 1),
+            ("International (Country Code != 1)", country != 1),
+        ])
+    if "Price range" in df_test:
+        price = df_test["Price range"].to_numpy()
+        masks.extend((f"Price range {value}", price == value) for value in sorted(pd.Series(price).dropna().unique()))
+    rating_bins = pd.cut(
+        y_true,
+        bins=[-np.inf, 0.5, 2.5, 3.5, 4.5, np.inf],
+        labels=["Unrated (0)", "Low (0.5-2.5)", "Mid (2.5-3.5)", "High (3.5-4.5)", "Very high (4.5+)"],
+        right=False,
+    )
+    masks.extend((f"Actual rating band: {label}", np.asarray(rating_bins == label)) for label in rating_bins.categories)
+
+    residual = pred - y_true
+    abs_error = np.abs(residual)
+    rows = []
+    for label, mask in masks:
+        n = int(mask.sum())
+        if n < 5:
+            continue
+        err = residual[mask]
+        ae = abs_error[mask]
+        rows.append({
+            "track": track_label,
+            "slice": label,
+            "count": n,
+            "actual_mean": float(np.mean(y_true[mask])),
+            "predicted_mean": float(np.mean(pred[mask])),
+            "bias_pred_minus_actual": float(np.mean(err)),
+            "rmse": float(np.sqrt(np.mean(err ** 2))),
+            "mae": float(np.mean(ae)),
+            "median_absolute_error": float(np.median(ae)),
+            "p90_absolute_error": float(np.quantile(ae, 0.90)),
+            "within_0_25_pct": float(np.mean(ae <= 0.25) * 100.0),
+            "within_0_50_pct": float(np.mean(ae <= 0.50) * 100.0),
+        })
+    return pd.DataFrame(rows)
+
+
 def compute_shap_summary(model, X_test: pd.DataFrame) -> pd.DataFrame:
     """Compute exact TreeExplainer SHAP global feature importances & mean directional correlation."""
     import shap
@@ -950,14 +1012,27 @@ def main() -> None:
     best_a_model = track_a["models"][best_a_name]
     best_a_pred = track_a["predictions"][best_a_name]["test"]
     slice_df = compute_slice_analysis(track_a["df_test"], track_a["y_test"], best_a_pred)
+    residual_a_df = compute_residual_diagnostics(
+        track_a["df_test"], track_a["y_test"], best_a_pred, "Track A — Full dataset"
+    )
 
     best_b_row = track_b["results_df"].iloc[0].to_dict()
     best_b_name = str(best_b_row["model"])
     best_b_model = track_b["models"][best_b_name]
+    best_b_pred = track_b["predictions"][best_b_name]["test"]
+    slice_b_df = compute_slice_analysis(track_b["df_test"], track_b["y_test"], best_b_pred)
+    residual_b_df = compute_residual_diagnostics(
+        track_b["df_test"], track_b["y_test"], best_b_pred, "Track B — Rated quality"
+    )
 
     best_c_row = track_c["results_df"].iloc[0].to_dict()
     best_c_name = str(best_c_row["model"])
     best_c_model = track_c["models"][best_c_name]
+    best_c_pred = track_c["predictions"][best_c_name]["test"]
+    slice_c_df = compute_slice_analysis(track_c["df_test"], track_c["y_test"], best_c_pred)
+    residual_c_df = compute_residual_diagnostics(
+        track_c["df_test"], track_c["y_test"], best_c_pred, "Track C — Cold start"
+    )
 
     perm_b = permutation_importance(
         best_b_model, track_b["X_test"], track_b["y_test"],
@@ -995,6 +1070,11 @@ def main() -> None:
     geo_cv_a_folds.to_csv(out_dir / "geo_cv_5fold_full_folds.csv", index=False)
     geo_cv_b_folds.to_csv(out_dir / "geo_cv_5fold_rated_folds.csv", index=False)
     slice_df.to_csv(out_dir / "slice_analysis_best_full.csv", index=False)
+    slice_b_df.to_csv(out_dir / "slice_analysis_best_rated.csv", index=False)
+    slice_c_df.to_csv(out_dir / "slice_analysis_best_coldstart.csv", index=False)
+    residual_a_df.to_csv(out_dir / "residual_diagnostics_best_full.csv", index=False)
+    residual_b_df.to_csv(out_dir / "residual_diagnostics_best_rated.csv", index=False)
+    residual_c_df.to_csv(out_dir / "residual_diagnostics_best_coldstart.csv", index=False)
     perm_b_df.to_csv(out_dir / "permutation_importance_rated.csv", index=False)
     shap_b_df.to_csv(out_dir / "shap_importance_rated.csv", index=False)
 
