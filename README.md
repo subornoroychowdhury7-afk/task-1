@@ -66,6 +66,7 @@ The supplied 9,551-row dataset has no observation date/time field and no separat
 ```text
 task-1/
 ├── .github/workflows/ci.yml                   # Linux GitHub Actions CI (lightweight inference + PyTorch determinism)
+├── .github/workflows/refresh-evaluation-reports.yml # Manual full report refresh; model artifacts remain untouched
 ├── Dataset .csv                               # Raw restaurant dataset (9,551 rows x 21 cols)
 ├── Machine Learning.pdf                       # Cognifyz Task List & Guidelines
 ├── Task1_Predict_Restaurant_Ratings.ipynb     # Narrative EDA & evaluation notebook (imports src/)
@@ -88,7 +89,7 @@ task-1/
 │   └── inference.py                           # Validated RestaurantRatingPipeline, SHA-256 manifest & compatibility checks
 ├── scripts/
 │   └── create_demo_batches.py                  # Reproducible stable/controlled-shift 500-row CSV demo batches
-├── DEMO_SCRIPT.md                              # Evaluator video walkthrough and narration guide
+├── EVALUATOR_WALKTHROUGH.md                    # Live evaluator walkthrough; no recording required
 ├── tests/
 │   ├── __init__.py
 │   ├── test_pipeline.py                       # Core leakage, preprocessing, inference & artifact tests
@@ -194,18 +195,32 @@ To deploy to **Streamlit Community Cloud**:
 7. Once live, add your deployed app URL and screenshots below.
 
 
-### 7. Evaluator Demo Walkthrough
+### 7. Evaluator Walkthrough (Live Application; No Video Required)
 
-See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for a concise recording plan covering the live application, the three prediction tracks, batch CSV scoring, drift monitoring, and the repository's reproducibility evidence. Generate deterministic 500-row demo files with:
+See [EVALUATOR_WALKTHROUGH.md](EVALUATOR_WALKTHROUGH.md) for a short, reproducible sequence an evaluator can follow directly in the deployed application and repository. No video recording is required.
+
+Generate deterministic 500-row demonstration batches locally:
 
 ```bash
 python scripts/create_demo_batches.py --rows 500
 ```
 
-Upload stable_batch_500.csv to demonstrate normal batch scoring and controlled_shift_batch_500.csv to demonstrate deliberate PSI alerts. The shifted file is a synthetic stress test, not evidence of naturally occurring production drift. The script is a recording guide, not a claim that a video has already been recorded. Add the final video URL here after recording and checking that it is publicly viewable by evaluators.
+Upload `stable_batch_500.csv` to demonstrate ordinary batch scoring and `controlled_shift_batch_500.csv` to demonstrate deliberate PSI alerts. The shifted file is a synthetic stress test, not evidence of naturally occurring production drift or accuracy degradation.
 
 
-### 8. Google Colab
+### 8. Refreshing Full Evaluation Evidence
+
+The manual **Refresh Full Evaluation Reports** GitHub Actions workflow reruns the canonical training/evaluation CLI on the complete supplied dataset, regenerates row-level, restaurant-name-grouped, repeated-grouped, and geographic pooled OOF metrics, and writes held-out residual/subgroup diagnostics for all three tracks.
+
+1. Open **Actions → Refresh Full Evaluation Reports → Run workflow** on `main`.
+2. Wait for the full evaluation and automated report-integrity checks to complete.
+3. The workflow creates a review branch containing only `reports/*.csv` and `reports/summary.json`; open a pull request from that branch and review the measured outputs before merging.
+4. The workflow writes deployment model artifacts only to the runner's temporary directory. It does **not** replace the tracked `models/*.joblib` files or `models/manifest.json`.
+
+The workflow checks that every rated row is covered by pooled OOF predictions and that residual diagnostics exist for Tracks A, B, and C. The existing headline benchmark values must not be changed unless the refreshed reports support the change.
+
+
+### 9. Google Colab
 Open [Task1_Predict_Restaurant_Ratings.ipynb](Task1_Predict_Restaurant_Ratings.ipynb) in Google Colab and run **Runtime -> Run all**. Cell 1 clones this repository automatically and installs `.[boost,dl,explain,notebook,dev]` so the notebook executes the exact canonical `src/` pipeline.
 
 ---
