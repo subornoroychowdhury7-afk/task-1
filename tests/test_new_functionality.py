@@ -242,6 +242,18 @@ def test_monitoring_drift_detection():
     assert any("Categorical PSI drift on 'City'" in a for a in report_drifted["drift_alerts"])
     assert any("psi" in a.lower() for a in report_drifted["drift_alerts"])
 
+    # PSI status must distinguish a successful calculation from a threshold breach.
+    assert report_drifted["numeric_inputs"]["Votes"]["psi_status"] == "drift"
+    assert report_drifted["categorical_inputs"]["City"]["psi_status"] == "drift"
+    assert report_drifted["predictions"]["psi_status"] == "drift"
+
+    stable_report = monitor_inference_batch(
+        test_df, preds, latency_ms=10.0, baseline=baseline, psi_alert_threshold=1e9
+    )
+    assert stable_report["numeric_inputs"]["Votes"]["psi_status"] == "ok"
+    assert stable_report["categorical_inputs"]["City"]["psi_status"] == "ok"
+    assert stable_report["predictions"]["psi_status"] == "ok"
+
     # Constant reference distribution that shifts must NOT silently report PSI=0.0
     const_df = train_df.copy()
     const_df["Votes"] = 10

@@ -64,7 +64,12 @@ def _summarize_categorical_series(series: pd.Series) -> dict[str, Any]:
     }
 
 
-def _compute_psi(expected: np.ndarray, actual: np.ndarray, bins: int = PSI_BINS) -> tuple[float | None, str]:
+def _compute_psi(
+    expected: np.ndarray,
+    actual: np.ndarray,
+    bins: int = PSI_BINS,
+    alert_threshold: float = PSI_ALERT_THRESHOLD,
+) -> tuple[float | None, str]:
     """Compute Population Stability Index between two numeric distributions using quantile bins.
 
     Returns (psi_value, status). Never masks calculation failures or constant-reference shifts as 0.0.
@@ -89,12 +94,16 @@ def _compute_psi(expected: np.ndarray, actual: np.ndarray, bins: int = PSI_BINS)
         psi = float(np.sum((actual_pct - expected_pct) * np.log(actual_pct / expected_pct)))
         if not np.isfinite(psi):
             return None, "non_finite_psi"
-        return psi, "ok"
+        return psi, "drift" if psi >= alert_threshold else "ok"
     except Exception as exc:
         return None, f"error:{type(exc).__name__}"
 
 
-def _compute_categorical_psi(expected_props: dict[str, float], actual_props: dict[str, float]) -> tuple[float | None, str]:
+def _compute_categorical_psi(
+    expected_props: dict[str, float],
+    actual_props: dict[str, float],
+    alert_threshold: float = PSI_ALERT_THRESHOLD,
+) -> tuple[float | None, str]:
     """Compute PSI for categorical variables from normalized category probability maps.
 
     Returns (psi_value, status). Never masks calculation failures or constant-reference shifts as 0.0.
@@ -114,7 +123,7 @@ def _compute_categorical_psi(expected_props: dict[str, float], actual_props: dic
 
         if not np.isfinite(psi):
             return None, "non_finite_psi"
-        return float(psi), "ok"
+        return float(psi), "drift" if psi >= alert_threshold else "ok"
     except Exception as exc:
         return None, f"error:{type(exc).__name__}"
 
@@ -260,7 +269,7 @@ def monitor_inference_batch(
                 )
             # PSI for numeric
             if col in ref_num_arrays:
-                psi, psi_status = _compute_psi(ref_num_arrays[col], valid)
+                psi, psi_status = _compute_psi(ref_num_arrays[col], valid, alert_threshold=psi_alert_threshold)
                 numeric_summary[col]["psi"] = psi
                 numeric_summary[col]["psi_status"] = psi_status
                 if psi is None:
@@ -295,7 +304,7 @@ def monitor_inference_batch(
                 str(k): float(v)
                 for k, v in zip(cat_stats["categories"], cat_stats["proportions"])
             }
-            psi, psi_status = _compute_categorical_psi(ref_props, act_props)
+            psi, psi_status = _compute_categorical_psi(ref_props, act_props, alert_threshold=psi_alert_threshold)
             categorical_summary[col]["psi"] = psi
             categorical_summary[col]["psi_status"] = psi_status
             if psi is None:
@@ -323,7 +332,7 @@ def monitor_inference_batch(
             )
     
     if len(ref_pred_array) > 0:
-        pred_psi, pred_psi_status = _compute_psi(ref_pred_array, preds_arr)
+        pred_psi, pred_psi_status = _compute_psi(ref_pred_array, preds_arr, alert_threshold=psi_alert_threshold)
         pred_summary["psi"] = pred_psi
         pred_summary["psi_status"] = pred_psi_status
         if pred_psi is None:
