@@ -17,7 +17,7 @@ This guide lets an evaluator inspect the working application and supporting evid
 Open the Streamlit application and confirm that all three saved pipelines load with successful integrity/compatibility checks.
 
 - **Track B — Rated quality:** use a restaurant with a valid Votes value. This is the primary quality-prediction benchmark.
-- **Track C — Cold start:** select the no-Votes pipeline and provide the remaining required restaurant attributes. This models the pre-launch scenario.
+- **Track C — No-Votes cold-start proxy:** select the no-Votes pipeline and provide the remaining required restaurant attributes. This measures performance when Votes are unavailable. It is a proxy for pre-launch inference, not an independently sampled cohort of genuinely new restaurants.
 - **Track A — Full dataset:** inspect the all-record prediction track. Its high R² must be interpreted carefully because the dataset contains a strong rated/unrated regime split.
 
 A single prediction demonstrates inference functionality, not predictive accuracy. Accuracy claims should come from the held-out and cross-validation reports. For the December 4 refresh-run candidate metrics, use the README's latest-refresh tables and refreshed CSV reports; do not infer those candidate metrics from the live app, which still loads the frozen deployed artifacts.
@@ -51,7 +51,7 @@ Use pooled OOF columns when comparing grouped evaluation with unequal fold sizes
 ## 5. Interpretation checklist
 
 - Track B is the primary rated-quality benchmark; do not substitute Track A's R² for it.
-- Track C measures a no-Votes cold-start scenario.
+- Track C measures a no-Votes cold-start proxy on rated restaurants; it does not independently validate performance on a cohort of newly opened restaurants.
 - Restaurant-name grouping is a proxy for chain identity, not a verified chain identifier.
 - Geographic holdout tests unseen `(Country Code, City)` groups.
 - The fixed test split, grouped CV, and CI artifact checks are distinct evidence types.
