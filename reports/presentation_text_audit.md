@@ -1,8 +1,16 @@
 # Presentation text audit: Task1_Restaurant_Rating_Presentation.pptx
 
-Slide count: 10
+## Snapshot interpretation
 
-> **Snapshot note:** Slides 6, 8, 9, and 10 retain figures and model labels from the previously frozen benchmark/deployment snapshot (including Track B LightGBM and its SHAP explanation). The 2026-12-04 full refresh independently selected XGBoost for Track B and identifies XGBoost as the refreshed SHAP model; it also regenerated pooled OOF results. The README's “Latest full evaluation refresh” section and refreshed CSV/JSON reports are authoritative for that rerun. Do not interpret the deck's older figures as the new refresh-run results. The tracked model artifacts were intentionally not replaced. The slide deck itself remains a historical snapshot pending a future presentation refresh; this extracted audit makes that limitation explicit.
+- Slide 6 reports the December 4 refresh-run candidate metrics selected by validation RMSE; these candidates are not the frozen models used by the live app.
+- Slide 7's model-comparison visual is explicitly identified as the frozen benchmark snapshot.
+- Slide 8's SHAP explanation is explicitly identified as the frozen deployed LightGBM model; the refresh-run candidate is XGBoost.
+- Slide 9 reports refreshed pooled OOF results alongside the geographic fold-macro and pooled OOF summaries.
+- Slide 10's example predictions are explicitly labeled as outputs from the frozen deployed artifacts.
+- The live app continues to load the tracked artifacts in models/; refreshed evaluation candidates do not replace them.
+- This audit extracts editable text only. It does not inspect embedded image pixels or independently verify the provenance of visual assets.
+
+Slide count: 10
 
 ## Slide 1
 
@@ -70,20 +78,20 @@ Each track answers a distinct business question with fair, leak-free splits
 Track B: Primary Quality Model
 •  Scope: Rated restaurants only (1.8 – 4.9 stars, n = 7,403).
 •  Inputs: Votes, geography, cuisines, normalized pricing, and service flags.
-•  Winner (by Validation RMSE): LightGBM.
-•  Held-out Test R²: 0.6674 | Test RMSE: 0.3160.
+•  Refresh-run winner (by Validation RMSE): XGBoost.
+•  Refresh-run Test R²: 0.6712 | Test RMSE: 0.3141.
 
 Track C: Pre-Launch Cold-Start
 •  Scope: Rated restaurants WITHOUT Votes (for new openings).
 •  Inputs: Geography, cuisines, pricing, and operations only.
 •  Winner (by Validation RMSE): XGBoost.
-•  Held-out Test R²: 0.5804 (strongest in known cities; lower in unseen cities).
+•  Refresh-run Test R²: 0.5813 | Test RMSE: 0.3545 (unseen-city performance is lower).
 
 Track A: Full-Dataset Regime
 •  Scope: All 9,550 restaurants (unrated 0.0 when Votes <= 3 + rated 1.8 – 4.9).
 •  High R² (0.9664) is driven primarily by distinguishing unrated vs. rated status.
 •  Not equivalent to rated-restaurant quality prediction (Track B is the quality benchmark).
-•  Winner (by Validation RMSE): XGBoost (Test RMSE: 0.2772).
+•  Winner (by Validation RMSE): XGBoost (Refresh-run Test RMSE: 0.2771).
 
 ## Slide 7
 
@@ -96,12 +104,12 @@ Strict Split & Selection Protocol
 •  Winners selected solely by Validation RMSE before touching the Test set.
 •  Gradient-boosted trees (LightGBM, XGBoost) consistently outperformed linear and neural models.
 
-Model benchmark comparison across Tracks A, B, and C alongside deep learning convergence curves.
+Frozen benchmark comparison across Tracks A, B, and C; December 4 refresh-run candidates are reported on slide 6 and in README.md.
 
 ## Slide 8
 
 7. What Drives Predictions? (Model Explainability)
-SHAP attribution and permutation importance on the winning LightGBM model
+SHAP attribution and permutation importance on the frozen deployed LightGBM model; the refresh-run candidate is XGBoost
 
 Both SHAP and permutation importance identify Votes, city/locality encoding, cuisine, and chain scale as top drivers.
 
@@ -113,8 +121,8 @@ SHAP beeswarm plot showing how higher engagement and premium locality signals pu
 Validating unseen restaurant chains, unseen cities, and residual stability
 
 Beyond Standard Row-Level Testing
-•  Restaurant-Name-Group Proxy (3×5 Repeated GroupKFold): Track B R² = 0.6195; Track C R² = 0.5275 (proxy for chain identity).
-•  Unseen Cities (5-Fold Geographic Holdout CV): Rated R² = 0.4068 ± 0.1582 (5 folds: 0.2214, 0.2983, 0.3868, 0.5175, 0.6101; RMSE = 0.3864).
+•  Restaurant-Name-Group Proxy (3×5 Repeated GroupKFold): Track B pooled OOF R² = 0.6198 ± 0.0039; Track C pooled OOF R² = 0.5285 ± 0.0031 (proxy for chain identity).
+•  Unseen Cities (5-Fold Geographic Holdout CV): fold-macro R² = 0.4068 ± 0.1582; pooled OOF R² = 0.4537 (5 folds: 0.2214, 0.2983, 0.3868, 0.5175, 0.6101; RMSE = 0.3864).
 •  Uncertainty Scope: Row-based and cluster-based bootstrap 95% CIs reflect aggregate test dispersion—not guaranteed per-restaurant intervals.
 •  Automated QA: 35+ pytest checks covering leakage, validation, tampering, UI & drift.
 
@@ -122,7 +130,7 @@ Actual vs. Predicted ratings and residual distribution showing unbiased, well-ca
 
 ## Slide 10
 
-9. Live Web Application & Production-Oriented Safeguards
+9. Live Web Application & Deployment Safeguards
 https://task001.streamlit.app/ — Interactive scoring, batch monitoring, and integrity checks
 
 Operational Controls Built In
@@ -131,8 +139,8 @@ Operational Controls Built In
 •  Diagnostic Drift Monitoring: Computes numeric & categorical PSI on uploaded CSV batches.
 •  Cross-Platform CI: Verified on Linux (Python 3.11 & 3.12) and Windows.
 
-Track B (LightGBM): 3.81 / 4.9
+Frozen deployed Track B (LightGBM) example: 3.81 / 4.9
 
-Track C (Cold-Start XGBoost): 3.87 / 4.9
+Frozen deployed Track C (XGBoost) example: 3.87 / 4.9
 
-Track A (Full Dataset XGBoost): 3.82 / 4.9
+Frozen deployed Track A (XGBoost) example: 3.82 / 4.9
