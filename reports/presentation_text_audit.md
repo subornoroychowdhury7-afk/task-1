@@ -26,10 +26,10 @@ Forecasting customer ratings (0.0 – 4.9) accurately before and after launch
 What Problem Does This Solve?
 •  Food platforms and restaurateurs need reliable estimates of expected customer ratings based on restaurant attributes.
 •  Using 9,551 real restaurant records across 15 countries, we predict ratings from location, cuisine, pricing, and service options.
-•  We separate already-rated venues from brand-new pre-launch venues (which have no customer votes yet) so forecasts match real business use cases.
+•  We separate rated venues from a no-Votes cold-start proxy. This tests prediction without customer engagement data; it is not a separately validated sample of newly opened restaurants.
 
 Key Stakeholders & Decisions Supported
-•  New Restaurant Launch Planning: Estimate likely quality tier before opening using Track C (no customer votes required).
+•  Pre-Launch Scenario Analysis: Estimate a likely quality tier without Votes using Track C, a no-Votes proxy rather than a separately validated new-opening cohort.
 •  Marketplace Ranking & Discovery: Benchmark established venues using Track B (typical error ~0.316 rating points).
 •  Engineering & Operations: Deployed as a validated Streamlit web dashboard with upload limits, integrity checks, and drift monitoring.
 
@@ -81,8 +81,8 @@ Track B: Primary Quality Model
 •  Refresh-run winner (by Validation RMSE): XGBoost.
 •  Refresh-run Test R²: 0.6712 | Test RMSE: 0.3141.
 
-Track C: Pre-Launch Cold-Start
-•  Scope: Rated restaurants WITHOUT Votes (for new openings).
+Track C: No-Votes Cold-Start Proxy
+•  Scope: Rated restaurants WITHOUT Votes; a proxy for pre-launch inference, not a cohort of verified new openings.
 •  Inputs: Geography, cuisines, pricing, and operations only.
 •  Winner (by Validation RMSE): XGBoost.
 •  Refresh-run Test R²: 0.5813 | Test RMSE: 0.3545 (unseen-city performance is lower).
@@ -137,7 +137,7 @@ Operational Controls Built In
 •  SHA-256 Integrity Check: Verifies model checksums against manifest.json before deserialization.
 •  Resource & Schema Guards: Enforces 5 MB / 5,000-row upload limits and strict input validation.
 •  Diagnostic Drift Monitoring: Computes numeric & categorical PSI on uploaded CSV batches.
-•  Cross-Platform CI: Verified on Linux (Python 3.11 & 3.12) and Windows.
+•  CI: Linux verified on Python 3.11 & 3.12; Windows lockfile provided (Windows CI not run).
 
 Frozen deployed Track B (LightGBM) example: 3.81 / 4.9
 
