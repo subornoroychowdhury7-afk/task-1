@@ -496,10 +496,12 @@ def run_geographic_holdout_cv(
     random_state: int = 42,
     return_fold_details: bool = False,
 ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
-    """Run GroupKFold CV grouped by (Country Code, City) to measure unseen-city generalization.
+    """Evaluate unseen-city generalization with fold-macro and pooled OOF metrics.
 
-    This evaluates whether the model can predict ratings for entirely new cities,
-    with preprocessing fitted only on training cities.
+    GroupKFold holds out complete (Country Code, City) groups, and preprocessing is
+    fitted only on each fold's training cities. The summary retains unweighted
+    fold mean/std metrics (geo_cv_*) and adds pooled row-level OOF metrics
+    (geo_oof_*) so unequal fold sizes are visible rather than silently averaged.
     """
     from src.preprocessing import _country_city_keys
     y = df_clean["Aggregate rating"].to_numpy(dtype=float)
