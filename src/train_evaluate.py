@@ -308,6 +308,8 @@ def run_group_cv_by_brand(
     gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
 
     cv_records = []
+    oof_true: dict[str, list[np.ndarray]] = {}
+    oof_pred: dict[str, list[np.ndarray]] = {}
     for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
         df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
         df_te = df_clean.iloc[te_idx].reset_index(drop=True)
@@ -324,6 +326,8 @@ def run_group_cv_by_brand(
             mdl.fit(X_tr, y_tr)
             pred = np.clip(mdl.predict(X_te), clip_lo, 4.9)
             m = compute_regression_metrics(y_te, pred)
+            oof_true.setdefault(name, []).append(y_te.copy())
+            oof_pred.setdefault(name, []).append(np.asarray(pred, dtype=float).copy())
             cv_records.append({"fold": fold, "model": name, "rmse": m["rmse"], "mae": m["mae"], "r2": m["r2"]})
 
     cv_df = pd.DataFrame(cv_records)
@@ -337,6 +341,20 @@ def run_group_cv_by_brand(
         "group_cv_r2_mean",
         "group_cv_r2_std",
     ]
+    pooled_rows = []
+    for name in oof_true:
+        pooled = compute_regression_metrics(
+            np.concatenate(oof_true[name]), np.concatenate(oof_pred[name])
+        )
+        pooled_rows.append({
+            "model": name,
+            "group_oof_rows": int(sum(len(values) for values in oof_true[name])),
+            "group_oof_groups": int(groups.nunique()),
+            "group_oof_rmse": pooled["rmse"],
+            "group_oof_mae": pooled["mae"],
+            "group_oof_r2": pooled["r2"],
+        })
+    summary = summary.merge(pd.DataFrame(pooled_rows), on="model", how="left", validate="one_to_one")
     return summary.sort_values("group_cv_rmse_mean").reset_index(drop=True)
 
 
@@ -360,6 +378,8 @@ def run_repeated_group_kfold_cv(
     groups = normalize_restaurant_name(df_clean["Restaurant Name"])
 
     cv_records = []
+    repeat_oof_true: dict[tuple[int, str], list[np.ndarray]] = {}
+    repeat_oof_pred: dict[tuple[int, str], list[np.ndarray]] = {}
     for repeat in range(n_repeats):
         gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state + repeat)
         for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
@@ -381,6 +401,9 @@ def run_repeated_group_kfold_cv(
                 mdl.fit(X_tr, y_tr)
                 pred = np.clip(mdl.predict(X_te), clip_lo, 4.9)
                 m = compute_regression_metrics(y_te, pred)
+                oof_key = (repeat + 1, name)
+                repeat_oof_true.setdefault(oof_key, []).append(y_te.copy())
+                repeat_oof_pred.setdefault(oof_key, []).append(np.asarray(pred, dtype=float).copy())
                 cv_records.append({
                     "repeat": repeat + 1,
                     "fold": fold,
@@ -420,6 +443,33 @@ def run_repeated_group_kfold_cv(
         "repeat_level_r2_std",
     ]
     summary = fold_summary.merge(repeat_summary, on="model", how="left")
+    # Each repeat produces one OOF prediction per row. Pool within a repeat first,
+    # then summarize repeat-level estimates so unequal fold sizes do not distort the
+    # row-weighted metrics and repeated partitions are not treated as independent rows.
+    pooled_repeat_records = []
+    for (repeat_id, model_name), true_parts in repeat_oof_true.items():
+        pooled = compute_regression_metrics(
+            np.concatenate(true_parts), np.concatenate(repeat_oof_pred[(repeat_id, model_name)])
+        )
+        pooled_repeat_records.append({
+            "repeat": repeat_id,
+            "model": model_name,
+            "oof_rows": int(sum(len(values) for values in true_parts)),
+            "oof_rmse": pooled["rmse"],
+            "oof_mae": pooled["mae"],
+            "oof_r2": pooled["r2"],
+        })
+    pooled_repeat_df = pd.DataFrame(pooled_repeat_records)
+    pooled_summary = pooled_repeat_df.groupby("model").agg(
+        repeated_group_oof_rows_mean=("oof_rows", "mean"),
+        repeated_group_oof_rmse_mean=("oof_rmse", "mean"),
+        repeated_group_oof_rmse_std=("oof_rmse", "std"),
+        repeated_group_oof_mae_mean=("oof_mae", "mean"),
+        repeated_group_oof_mae_std=("oof_mae", "std"),
+        repeated_group_oof_r2_mean=("oof_r2", "mean"),
+        repeated_group_oof_r2_std=("oof_r2", "std"),
+    ).reset_index()
+    summary = summary.merge(pooled_summary, on="model", how="left", validate="one_to_one")
     summary = summary.sort_values("repeated_group_cv_rmse_mean").reset_index(drop=True)
     if return_fold_details:
         return summary, cv_df
