@@ -2,7 +2,7 @@
 
 [![CI — Tests & Portable Linux Verification](https://github.com/subornoroychowdhury7-afk/task-1/actions/workflows/ci.yml/badge.svg)](https://github.com/subornoroychowdhury7-afk/task-1/actions/workflows/ci.yml)
 
-A modular, leakage-free, and unit-tested **production-oriented ML pipeline** for **Cognifyz Technologies Machine Learning Internship — Task 1: Predict Restaurant Ratings**, supporting lightweight inference (`requirements-inference.txt`), a Streamlit dashboard (`app.py`), local Python CLI training, automated Linux CI via GitHub Actions + `pytest`, Jupyter Notebook exploration, and Google Colab execution from a single canonical source implementation in [`src/`](src/). *(Scope note: this repository provides the training/evaluation pipeline, SHA-256 artifact integrity manifest, validated inference CLI, Streamlit dashboard, and lightweight diagnostic monitoring—not a deployed REST serving API, containerized microservice, or production alerting platform.)*
+A modular, leakage-free, and unit-tested **production-oriented ML pipeline** for **Cognifyz Technologies Machine Learning Internship — Task 1: Predict Restaurant Ratings**, supporting lightweight inference (`requirements-inference.txt`), a Streamlit dashboard (`app.py`), local Python CLI training, automated Linux CI via GitHub Actions + `pytest`, Jupyter Notebook exploration, and Google Colab execution from a single canonical source implementation in [`src/`](src/). *(Scope note: this repository includes the training/evaluation pipeline, SHA-256 artifact integrity manifest, validated inference CLI, and lightweight diagnostic monitoring.)*
 
 ---
 
@@ -94,7 +94,7 @@ conda env create -f conda/environment.yml
 conda activate cognifyz-task1-restaurant-ratings
 ```
 > **Dependency Strategy (`requirements-inference-linux.lock` vs `requirements-lock.txt` vs `requirements.txt`)**:
-> - **`requirements-inference-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) lockfile generated via `uv pip compile` and enforced in the Python 3.12 Linux inference CI job for reproducible container/server installs.
+> - **`requirements-inference-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) lockfile generated via `uv pip compile` and enforced in the Python 3.12 Linux inference CI job for reproducible inference installs.
 > - **`requirements-app-linux.lock`**: Pinned Linux (`x86_64`, Python 3.12) Streamlit runtime lockfile generated via `uv pip compile` and enforced in the `streamlit-app-linux` CI job.
 > - **`requirements-lock.txt`**: Platform-specific `uv pip compile` snapshot captured on **Windows (`win_amd64`, Python 3.12)** for exact Windows full-environment reproduction only.
 > - **`requirements.txt`**: Portable lower-bounded runtime specification consumed automatically by Streamlit Community Cloud (`app.py`).
@@ -143,7 +143,7 @@ new_restaurants = pd.DataFrame([{
 predictions = pipeline.predict(new_restaurants)
 print(predictions)
 ```
-For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the CLI entrypoint directly via `python -m src.inference`.
+For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the validated inference CLI directly via `python -m src.inference`.
 
 ### 6. Streamlit Web Dashboard (Live App & Local Run)
 - **Live App**: [https://task001.streamlit.app/](https://task001.streamlit.app/)
