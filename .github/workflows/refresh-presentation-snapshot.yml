@@ -3,9 +3,10 @@ name: Refresh presentation evaluation snapshot
 on:
   push:
     branches:
-      - refresh-presentation-evaluation-snapshot
+      - synchronize-presentation-audit
     paths:
       - "scripts/refresh_presentation_snapshot.py"
+      - "scripts/extract_presentation_text.py"
       - ".github/workflows/refresh-presentation-snapshot.yml"
 
 permissions:
@@ -18,7 +19,7 @@ jobs:
       - name: Check out branch
         uses: actions/checkout@v4
         with:
-          ref: refresh-presentation-evaluation-snapshot
+          ref: synchronize-presentation-audit
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -31,10 +32,17 @@ jobs:
       - name: Update and verify presentation
         run: python scripts/refresh_presentation_snapshot.py
 
-      - name: Commit refreshed presentation
+      - name: Regenerate editable presentation text audit
+        run: python scripts/extract_presentation_text.py
+
+      - name: Commit refreshed presentation and audit
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Task1_Restaurant_Rating_Presentation.pptx
-          git commit -m "Refresh presentation with latest evaluation results"
-          git push origin HEAD:refresh-presentation-evaluation-snapshot
+          git add Task1_Restaurant_Rating_Presentation.pptx reports/presentation_text_audit.md
+          if git diff --cached --quiet; then
+            echo "No presentation or audit changes detected."
+            exit 0
+          fi
+          git commit -m "Refresh presentation and synchronized text audit"
+          git push origin HEAD:synchronize-presentation-audit
