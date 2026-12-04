@@ -44,6 +44,7 @@ Prioritize these repository artifacts:
 - `reports/slice_analysis_best_rated.csv`: held-out performance across geography and price ranges.
 - `reports/residual_diagnostics_best_rated.csv`: held-out bias, RMSE, MAE, median and 90th-percentile absolute error, and within-tolerance rates.
 - `reports/summary.json`: compact machine-readable evaluation summary.
+- `reports/presentation_text_audit.md`: extracted editable slide text for checking that the presentation agrees with the final benchmark and validation caveats.
 
 Use pooled OOF columns when comparing grouped evaluation with unequal fold sizes. Fold-macro metrics give each fold equal weight; pooled OOF metrics combine held-out predictions row by row. Repeated GroupKFold repeats reuse the same dataset and groups and are not independent experiments.
 
