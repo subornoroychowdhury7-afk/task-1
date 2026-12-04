@@ -468,11 +468,13 @@ def test_geographic_cv_reports_pooled_out_of_fold_metrics(monkeypatch):
     assert len(summary) == 1
     assert summary.loc[0, "model"] == "Dummy"
     assert summary.loc[0, "geo_oof_rows"] == len(clean_df)
-    assert summary.loc[0, "geo_oof_cities"] == clean_df[["Country Code", "City"]].drop_duplicates().shape[0]
+    expected_cities = clean_df[["Country Code", "City"]].drop_duplicates().shape[0]
+    assert summary.loc[0, "geo_oof_cities"] == expected_cities
     assert np.isfinite(summary.loc[0, "geo_oof_rmse"])
     assert np.isfinite(summary.loc[0, "geo_oof_mae"])
     assert np.isfinite(summary.loc[0, "geo_oof_r2"])
     assert len(folds) == 3
+
 
 def test_monitoring_categorical_missingness_not_stringified():
     """Missing values (None/NaN/pd.NA/empty) must count toward missing_rate and never become 'nan' categories."""
