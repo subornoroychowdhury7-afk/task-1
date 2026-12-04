@@ -13,7 +13,7 @@ All primary benchmarks use a stratified **70% / 15% / 15% row-level** Train / Va
 | Benchmark Track & Analytical Role | Validation-Selected Winner | Val RMSE | Test MSE | Test RMSE | Test MAE | Test $R^2$ | Brand-Cluster 95% CI ($R^2$) | Row 5-Fold CV $R^2$ | Brand-Grouped `GroupKFold` $R^2$ |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Track B — Primary Quality Benchmark** (`Aggregate rating > 0`, $n=7,403$) | **LightGBM** *(XGBoost: Test `0.3152`, $R^2$ `0.6689`)* | `0.3262` | `0.0998` | `0.3160` | `0.2362` | **`0.6674`** | `[0.6312, 0.6988]` | `0.6621 ± 0.0297` | `0.6201 ± 0.0379` *(3×5 rep. GroupKFold, XGB)* |
-| **Track C — Pre-Launch Cold-Start** (No `Votes`, $n=7,403$) | **XGBoost** | `0.3690` | `0.1259` | `0.3549` | `0.2755` | **`0.5804`** | `[0.5426, 0.6158]` | — | `0.5275 ± 0.0293` *(3×5 rep. GroupKFold, XGB)* |
+| **Track C — No-Votes Cold-Start Proxy** (No `Votes`, $n=7,403$) | **XGBoost** | `0.3690` | `0.1259` | `0.3549` | `0.2755` | **`0.5804`** | `[0.5426, 0.6158]` | — | `0.5275 ± 0.0293` *(3×5 rep. GroupKFold, XGB)* |
 | **Track A — Full-Dataset Benchmark** (Includes `0.0` Unrated, $n=9,550$) | **XGBoost** *(Hurdle: Test `0.2763`, $R^2$ `0.9666`)* | `0.2865` | `0.0768` | `0.2772` | `0.1834` | **`0.9664`** | `[0.9616, 0.9712]` | `0.9651 ± 0.0020` | `0.9611 ± 0.0049` *(5-fold GroupKFold)* |
 | **Repeated Unseen-Brand Sensitivity** (5-split `GroupShuffleSplit` by normalized `Restaurant Name`) | **XGBoost** (mean `1,909.2` unseen outlets/split) | — | — | `0.3096 ± 0.0115` (all) / `0.3512 ± 0.0129` (rated) | — | — | — | — | `0.9579 ± 0.0039` (all) / `0.6047 ± 0.0331` (rated) |
 | **Geographic Holdout CV** (5-fold `GroupKFold` by `(Country Code, City)`, rated only) | **HistGradientBoosting** *(unseen cities)* | — | — | `0.3864 ± 0.0215` (rated) | `0.2893 ± 0.0118` | — | — | — | `0.4068 ± 0.1582` (unseen cities) |
@@ -60,7 +60,7 @@ The baseline rows are already included in the frozen per-track CSV reports (Naiv
 
 ### Interpreting the Three Tracks & Group Validation Correctly
 1. **Why Track B (`R² = 0.6674`) is the Primary Quality Benchmark**: Across all `9,551` raw rows, **100.0%** of the `2,148` unrated restaurants (`Aggregate rating == 0.0`) have `Votes <= 3`, while **100.0%** of the `7,403` rated restaurants (`1.8`–`4.9`) have `Votes >= 4` with zero exceptions. Much of Track A's `R² = 0.9664` reflects detecting that exact rating-status threshold; Track B isolates true quality prediction among rated venues.
-2. **Why Track C (`R² = 0.5804`) Matters for New Openings**: `Votes` accrues only *after* customer engagement and cannot be assumed for a newly opening restaurant. Track C evaluates cold-start predictive accuracy solely from geography, cuisines, currency-normalized pricing, and operational attributes.
+2. **Why Track C (`R² = 0.5804`) Matters for No-Votes Inference**: `Votes` reflects customer engagement and may be unavailable at inference time. Track C evaluates a no-Votes proxy using geography, cuisines, currency-normalized pricing, and operational attributes. It is not an independently sampled or externally validated cohort of genuinely new restaurants, so interpret it as a cold-start-style benchmark rather than proven pre-launch performance.
 3. **Why Grouped and Geographic Validation Complement Row-Level CV**: Row-level CV can place outlets with the same restaurant name in both training and validation folds. The frozen benchmark table reports fold-macro grouped-CV summaries (Track B: `0.6201 ± 0.0379`; Track C: `0.5275 ± 0.0293`), while the 2026-12-04 refresh section reports repeat-level pooled OOF R² (`0.6198 ± 0.0039` and `0.5285 ± 0.0031`, respectively). These are different aggregation summaries and must not be substituted for one another. Repeated GroupKFold reuses the same dataset/groups and does not represent 15 independent experiments. Restaurant Name is a proxy for chain identity, not a verified chain identifier. Geographic GroupKFold by `(Country Code, City)` excludes each evaluated city from that fold's training data.
    > **Fold-macro vs pooled OOF metrics**: Fold-level CV summaries give every fold equal weight, while pooled out-of-fold (OOF) metrics concatenate held-out predictions and weight each row once. This distinction matters when GroupKFold folds have unequal row counts. The training functions now emit pooled OOF RMSE, MAE, and R² for restaurant-name-grouped CV (group_oof_*), repeated restaurant-name-grouped CV (repeat-level pooled estimates and dispersion in repeated_group_oof_*), and geographic holdout CV (geo_oof_*). The 2026-12-04 full refresh has now regenerated the checked-in CSVs on the review branch. The pooled values are measured outputs from that run; see the refresh table above and the matching CSV columns.
    > **Geographic evaluation caveat**: The geographic fold file has highly unequal test sizes. The refresh reports both fold-macro R² (0.4068 ± 0.1582) and pooled OOF R² (0.4537); these are different estimands. Prefer pooled OOF for an overall row-weighted summary, while retaining fold-macro dispersion to show geographic variability.
@@ -196,12 +196,12 @@ new_restaurants = pd.DataFrame([{
 predictions = pipeline.predict(new_restaurants)
 print(predictions)
 ```
-For pre-launch restaurants without `Votes`, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the validated inference CLI directly via `python -m src.inference`.
+For no-Votes inference scenarios, use `load_pipeline("models/best_coldstart_pipeline.joblib")`. You can also test the validated inference CLI directly via `python -m src.inference`.
 
 ### 6. Streamlit Web Dashboard (Live App & Local Run)
 - **Live App**: [https://task001.streamlit.app/](https://task001.streamlit.app/)
 
-| Track B — Rated Quality (`LightGBM`) | Track C — Cold-Start (`XGBoost`, No Votes) | Track A — Full Dataset (`XGBoost`) |
+| Track B — Rated Quality (`LightGBM`) | Track C — No-Votes Proxy (`XGBoost`) | Track A — Full Dataset (`XGBoost`) |
 | :---: | :---: | :---: |
 | ![Track B Live Prediction](reports/figures/streamlit_track_b_2026-12-04.png) | ![Track C Live Prediction](reports/figures/streamlit_track_c_2026-12-04.png) | ![Track A Live Prediction](reports/figures/streamlit_track_a_2026-12-04.png) |
 
