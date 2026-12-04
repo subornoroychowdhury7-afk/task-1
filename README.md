@@ -88,7 +88,8 @@ task-1/
 │   ├── monitoring.py                          # Lightweight diagnostic drift monitoring (numeric/categorical PSI & NA-safe missingness)
 │   └── inference.py                           # Validated RestaurantRatingPipeline, SHA-256 manifest & compatibility checks
 ├── scripts/
-│   └── create_demo_batches.py                  # Reproducible stable/controlled-shift 500-row CSV demo batches
+│   ├── create_demo_batches.py                  # Reproducible stable/controlled-shift 500-row CSV demo batches
+│   └── extract_presentation_text.py            # Extract editable slide text for final content audit
 ├── EVALUATOR_WALKTHROUGH.md                    # Live evaluator walkthrough; no recording required
 ├── tests/
 │   ├── __init__.py
@@ -210,14 +211,14 @@ Upload `stable_batch_500.csv` to demonstrate ordinary batch scoring and `control
 
 ### 8. Refreshing Full Evaluation Evidence
 
-The manual **Refresh Full Evaluation Reports** GitHub Actions workflow reruns the canonical training/evaluation CLI on the complete supplied dataset, regenerates row-level, restaurant-name-grouped, repeated-grouped, and geographic pooled OOF metrics, and writes held-out residual/subgroup diagnostics for all three tracks.
+The manual **Refresh Full Evaluation Reports** GitHub Actions workflow reruns the canonical training/evaluation CLI on the complete supplied dataset, regenerates row-level, restaurant-name-grouped, repeated-grouped, and geographic pooled OOF metrics, writes held-out residual/subgroup diagnostics for all three tracks, and extracts editable text from the presentation for a consistency audit.
 
 1. Open **Actions → Refresh Full Evaluation Reports → Run workflow** on `main`.
 2. Wait for the full evaluation and automated report-integrity checks to complete.
 3. The workflow creates a review branch containing only `reports/*.csv` and `reports/summary.json`; open a pull request from that branch and review the measured outputs before merging.
 4. The workflow writes deployment model artifacts only to the runner's temporary directory. It does **not** replace the tracked `models/*.joblib` files or `models/manifest.json`.
 
-The workflow checks that every rated row is covered by pooled OOF predictions and that residual diagnostics exist for Tracks A, B, and C. The existing headline benchmark values must not be changed unless the refreshed reports support the change.
+The workflow checks that every rated row is covered by pooled OOF predictions, that residual diagnostics exist for Tracks A, B, and C, and that the slide deck's editable text is captured in `reports/presentation_text_audit.md` for final consistency review. The existing headline benchmark values must not be changed unless the refreshed reports support the change.
 
 
 ### 9. Google Colab
