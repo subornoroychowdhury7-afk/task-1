@@ -218,7 +218,7 @@ The **Refresh Full Evaluation Reports** GitHub Actions workflow runs automatical
 3. The workflow creates a review branch containing regenerated `reports/*.csv`, `reports/summary.json`, and `reports/presentation_text_audit.md`; open a pull request from that branch and review the measured outputs before merging.
 4. The workflow writes deployment model artifacts only to the runner's temporary directory. It does **not** replace the tracked `models/*.joblib` files or `models/manifest.json`.
 
-The workflow checks that every rated row is covered by pooled OOF predictions, that residual diagnostics exist for Tracks A, B, and C, and that the slide deck's editable text is captured in `reports/presentation_text_audit.md` for final consistency review. The existing headline benchmark values must not be changed unless the refreshed reports support the change.
+The workflow checks complete pooled OOF row coverage for the full and rated datasets across restaurant-name, repeated-grouped, and geographic CV (including the no-Votes cold-start track), verifies residual diagnostics for Tracks A, B, and C, and captures the slide deck's editable text in `reports/presentation_text_audit.md` for final consistency review. The existing headline benchmark values must not be changed unless the refreshed reports support the change.
 
 
 ### 9. Google Colab
