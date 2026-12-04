@@ -2,6 +2,8 @@
 
 Slide count: 10
 
+> **Snapshot note:** Slides 6 and 9 retain the previously frozen benchmark and grouped-validation figures associated with the currently committed Streamlit model artifacts (Track B LightGBM). The 2026-12-04 full refresh independently selected XGBoost for Track B and regenerated pooled OOF results. The README's “Latest full evaluation refresh” section and the refreshed CSV reports are authoritative for that rerun; do not interpret the deck's older figures as the new refresh-run results. The tracked model artifacts were intentionally not replaced.
+
 ## Slide 1
 
 Restaurant Rating Prediction System
