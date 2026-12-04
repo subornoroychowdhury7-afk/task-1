@@ -32,6 +32,7 @@ from src.preprocessing import (
     validate_raw_training_dataframe,
 )
 from src.train_evaluate import (
+    run_group_cv_by_brand,
     run_repeated_group_kfold_cv,
     run_geographic_holdout_cv,
     run_chain_group_sensitivity,
@@ -115,6 +116,14 @@ def test_repeated_group_kfold_cv_different_splits():
         "test_rated_fraction",
         "test_unrated_fraction",
     }.issubset(fold_details.columns)
+    assert {
+        "repeated_group_oof_rows_mean",
+        "repeated_group_oof_rmse_mean",
+        "repeated_group_oof_rmse_std",
+        "repeated_group_oof_mae_mean",
+        "repeated_group_oof_r2_mean",
+    }.issubset(cv_result.columns)
+    assert np.allclose(cv_result["repeated_group_oof_rows_mean"], len(clean_df))
 
     cv_result2 = run_repeated_group_kfold_cv(clean_df, include_votes=True, n_splits=5, n_repeats=3)
     pd.testing.assert_frame_equal(cv_result.round(6), cv_result2.round(6))
@@ -626,3 +635,26 @@ def test_saved_artifacts_independent_holdout_evaluation():
         assert rmse <= max_rmse, f"{fname} RMSE {rmse:.4f} > {max_rmse}"
         assert mae <= max_mae, f"{fname} MAE {mae:.4f} > {max_mae}"
         assert r2 >= min_r2, f"{fname} R2 {r2:.4f} < {min_r2}"
+
+
+def test_brand_group_cv_reports_pooled_oof_metrics(monkeypatch):
+    """Pooled OOF metrics must cover every row once, independently of fold sizes."""
+    from sklearn.dummy import DummyRegressor
+    import src.train_evaluate as training
+
+    df = _make_synthetic_df(100)
+    clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
+    monkeypatch.setattr(
+        training, "_build_cv_candidates",
+        lambda random_state=42: {"Dummy": DummyRegressor(strategy="mean")},
+    )
+
+    result = run_group_cv_by_brand(clean_df, n_splits=5, random_state=17)
+
+    assert len(result) == 1
+    row = result.iloc[0]
+    assert row["group_oof_rows"] == len(clean_df)
+    assert row["group_oof_groups"] == normalize_restaurant_name(clean_df["Restaurant Name"]).nunique()
+    assert np.isfinite(row["group_oof_rmse"])
+    assert np.isfinite(row["group_oof_mae"])
+    assert np.isfinite(row["group_oof_r2"])
