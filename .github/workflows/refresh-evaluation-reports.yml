@@ -34,6 +34,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[boost,dl,explain,notebook,dev]"
+          pip install "python-pptx>=1.0.2"
 
       - name: Regenerate all evaluation reports without touching tracked model artifacts
         run: |
@@ -41,6 +42,12 @@ jobs:
             --csv "Dataset .csv" \
             --out-dir reports \
             --model-dir "$RUNNER_TEMP/task1-model-artifacts"
+
+      - name: Extract editable presentation text for content audit
+        run: |
+          python scripts/extract_presentation_text.py \
+            --input Task1_Restaurant_Rating_Presentation.pptx \
+            --output reports/presentation_text_audit.md
 
       - name: Validate pooled OOF coverage and residual report completeness
         run: |
@@ -98,7 +105,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$REPORT_BRANCH"
-          git add reports/*.csv reports/summary.json
+          git add reports/*.csv reports/summary.json reports/presentation_text_audit.md
           if git diff --cached --quiet; then
             echo "No report changes detected; no commit created." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -108,6 +115,6 @@ jobs:
           {
             echo "## Evaluation report refresh"
             echo "Generated report branch: `$REPORT_BRANCH`"
-            echo "Only reports/*.csv and reports/summary.json were committed."
+            echo "Only generated reports and the extracted presentation text audit were committed."
             echo "No model artifacts were changed."
           } >> "$GITHUB_STEP_SUMMARY"
