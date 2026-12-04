@@ -418,6 +418,62 @@ def test_neural_retrain_uses_full_train_val():
     assert retrained_pipe.model.reproducibility_info_["n_train_rows"] == len(df_train) + len(df_val)
 
 
+
+def test_monitoring_500_row_reference_and_controlled_shift():
+    """Exercise PSI on a non-small 500-row batch and a deterministic shifted batch."""
+    from src.monitoring import build_reference_profile, monitor_inference_batch
+
+    clean_df, _ = clean_raw_dataset(_make_synthetic_df(500), drop_qa_rows=False)
+    preds = clean_df["Aggregate rating"].to_numpy(dtype=float)
+    baseline = build_reference_profile(clean_df, preds)
+
+    stable = monitor_inference_batch(
+        clean_df, preds, latency_ms=25.0, baseline=baseline, min_batch_size=20
+    )
+    assert stable["batch_size"] == 500
+    assert stable["small_batch_warning"] is False
+    assert stable["numeric_inputs"]["Votes"]["psi_status"] == "ok"
+    assert stable["categorical_inputs"]["City"]["psi_status"] == "ok"
+    assert stable["predictions"]["psi_status"] == "ok"
+
+    shifted = clean_df.copy()
+    shifted["Votes"] = shifted["Votes"] * 10
+    shifted["City"] = "ControlledShiftCity"
+    shifted_preds = np.clip(preds + 0.5, 1.8, 4.9)
+    drift = monitor_inference_batch(
+        shifted, shifted_preds, latency_ms=25.0, baseline=baseline, min_batch_size=20
+    )
+    assert drift["batch_size"] == 500
+    assert drift["small_batch_warning"] is False
+    assert drift["numeric_inputs"]["Votes"]["psi_status"] == "drift"
+    assert drift["categorical_inputs"]["City"]["psi_status"] == "drift"
+    assert drift["predictions"]["psi_status"] == "drift"
+
+
+def test_geographic_cv_reports_pooled_out_of_fold_metrics(monkeypatch):
+    """Ensure geographic CV reports pooled OOF metrics alongside macro fold summaries."""
+    from sklearn.dummy import DummyRegressor
+    from src import train_evaluate
+
+    monkeypatch.setattr(
+        train_evaluate,
+        "_build_cv_candidates",
+        lambda random_state=42: {"Dummy": DummyRegressor(strategy="mean")},
+    )
+    clean_df, _ = clean_raw_dataset(_make_synthetic_df(120), drop_qa_rows=False)
+    summary, folds = train_evaluate.run_geographic_holdout_cv(
+        clean_df, n_splits=3, random_state=42, return_fold_details=True
+    )
+
+    assert len(summary) == 1
+    assert summary.loc[0, "model"] == "Dummy"
+    assert summary.loc[0, "geo_oof_rows"] == len(clean_df)
+    assert summary.loc[0, "geo_oof_cities"] == clean_df[["Country Code", "City"]].drop_duplicates().shape[0]
+    assert np.isfinite(summary.loc[0, "geo_oof_rmse"])
+    assert np.isfinite(summary.loc[0, "geo_oof_mae"])
+    assert np.isfinite(summary.loc[0, "geo_oof_r2"])
+    assert len(folds) == 3
+
 def test_monitoring_categorical_missingness_not_stringified():
     """Missing values (None/NaN/pd.NA/empty) must count toward missing_rate and never become 'nan' categories."""
     df_ref = _make_synthetic_df(40)
