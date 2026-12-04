@@ -10,17 +10,30 @@ changes = []
 
 def replace_paragraph(slide_no: int, old: str, new: str) -> None:
     slide = prs.slides[slide_no - 1]
-    matches = []
+    old_matches = []
+    new_matches = []
     for shape in slide.shapes:
         if not getattr(shape, "has_text_frame", False):
             continue
         for paragraph in shape.text_frame.paragraphs:
             text = paragraph.text
             if old in text:
-                matches.append((paragraph, text))
-    if len(matches) != 1:
-        raise RuntimeError(f"Slide {slide_no}: expected one match for {old!r}; found {len(matches)}")
-    paragraph, original = matches[0]
+                old_matches.append((paragraph, text))
+            if new in text:
+                new_matches.append((paragraph, text))
+
+    # A successful prior run may already have updated the deck. Treat that as
+    # verified state so reruns are safe and do not fail on missing old text.
+    if not old_matches and len(new_matches) == 1:
+        changes.append((slide_no, old, new))
+        return
+    if len(old_matches) != 1 or new_matches:
+        raise RuntimeError(
+            f"Slide {slide_no}: expected exactly one old match or one already-updated match "
+            f"for {old!r}; found old={len(old_matches)}, new={len(new_matches)}"
+        )
+
+    paragraph, original = old_matches[0]
     updated = original.replace(old, new)
     if paragraph.runs:
         paragraph.runs[0].text = updated
