@@ -308,6 +308,11 @@ def run_group_cv_by_brand(
     gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
 
     cv_records = []
+    # Keep one out-of-fold prediction per row so the geographic report can include
+    # pooled metrics. Macro-averaging fold R² gives a small city-fold the same
+    # weight as a fold containing thousands of rows.
+    oof_true: dict[str, list[np.ndarray]] = {}
+    oof_pred: dict[str, list[np.ndarray]] = {}
     for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
         df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
         df_te = df_clean.iloc[te_idx].reset_index(drop=True)
@@ -526,6 +531,8 @@ def run_geographic_holdout_cv(
             mdl.fit(X_tr, y_tr)
             pred = np.clip(mdl.predict(X_te), clip_lo, 4.9)
             m = compute_regression_metrics(y_te, pred)
+            oof_true.setdefault(name, []).append(y_te.copy())
+            oof_pred.setdefault(name, []).append(np.asarray(pred, dtype=float).copy())
             cv_records.append({
                 "fold": fold,
                 "model": name,
@@ -549,6 +556,20 @@ def run_geographic_holdout_cv(
         "geo_cv_r2_mean",
         "geo_cv_r2_std",
     ]
+    pooled_rows = []
+    for name in oof_true:
+        y_oof = np.concatenate(oof_true[name])
+        pred_oof = np.concatenate(oof_pred[name])
+        pooled = compute_regression_metrics(y_oof, pred_oof)
+        pooled_rows.append({
+            "model": name,
+            "geo_oof_rows": int(len(y_oof)),
+            "geo_oof_cities": int(groups.nunique()),
+            "geo_oof_rmse": pooled["rmse"],
+            "geo_oof_mae": pooled["mae"],
+            "geo_oof_r2": pooled["r2"],
+        })
+    summary = summary.merge(pd.DataFrame(pooled_rows), on="model", how="left", validate="one_to_one")
     summary = summary.sort_values("geo_cv_rmse_mean").reset_index(drop=True)
     if return_fold_details:
         return summary, cv_df
