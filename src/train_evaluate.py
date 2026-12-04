@@ -513,6 +513,10 @@ def run_geographic_holdout_cv(
     gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
 
     cv_records = []
+    # Retain one out-of-fold prediction per row to calculate pooled metrics.
+    # Macro-averaging fold R² weights a small city fold the same as a large one.
+    oof_true: dict[str, list[np.ndarray]] = {}
+    oof_pred: dict[str, list[np.ndarray]] = {}
     for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
         df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
         df_te = df_clean.iloc[te_idx].reset_index(drop=True)
