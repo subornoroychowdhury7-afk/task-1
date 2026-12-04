@@ -44,7 +44,7 @@ Prioritize these repository artifacts:
 - `reports/slice_analysis_best_rated.csv`: held-out performance across geography and price ranges.
 - `reports/residual_diagnostics_best_rated.csv`: held-out bias, RMSE, MAE, median and 90th-percentile absolute error, and within-tolerance rates.
 - `reports/summary.json`: compact machine-readable evaluation summary.
-- `reports/presentation_text_audit.md`: extracted editable slide text plus a snapshot warning. Slides 6, 8, 9, and 10 retain older frozen-snapshot figures/model labels; use the README's latest-refresh section and refreshed reports for the December 4 evaluation results. Do not present the older deck figures as the latest refresh.
+- `reports/presentation_text_audit.md`: automatically regenerated editable slide text plus a snapshot interpretation. Slide 6 presents December 4 refresh-run candidate metrics; slide 7 labels its comparison visual as the frozen benchmark snapshot; slide 8 identifies the SHAP explanation as the frozen deployed LightGBM model while noting that the refresh-run candidate is XGBoost; slide 9 reports refreshed pooled OOF metrics; slide 10 labels its example predictions as frozen deployed artifacts. The live app continues to use the tracked artifacts in `models/`. The text audit does not inspect image pixels or independently verify visual-asset provenance.
 
 Use pooled OOF columns when comparing grouped evaluation with unequal fold sizes. Fold-macro metrics give each fold equal weight; pooled OOF metrics combine held-out predictions row by row. Repeated GroupKFold repeats reuse the same dataset and groups and are not independent experiments.
 
@@ -56,4 +56,3 @@ Use pooled OOF columns when comparing grouped evaluation with unequal fold sizes
 - Geographic holdout tests unseen `(Country Code, City)` groups.
 - The fixed test split, grouped CV, and CI artifact checks are distinct evidence types.
 - Do not claim temporal validation, independent external validation, causal feature effects, or production accuracy monitoring from the supplied data.
-
