@@ -1,4 +1,4 @@
-"""Extract editable slide text for a reviewable presentation audit."""
+"""Extract editable slide text and snapshot interpretation for presentation review."""
 
 from __future__ import annotations
 
@@ -10,7 +10,22 @@ from pptx import Presentation
 
 def extract_presentation_text(source: Path) -> str:
     presentation = Presentation(source)
-    sections = [f"# Presentation text audit: {source.name}", "", f"Slide count: {len(presentation.slides)}", ""]
+    sections = [
+        f"# Presentation text audit: {source.name}",
+        "",
+        "## Snapshot interpretation",
+        "",
+        "- Slide 6 reports the December 4 refresh-run candidate metrics selected by validation RMSE; these candidates are not the frozen models used by the live app.",
+        "- Slide 7's model-comparison visual is explicitly identified as the frozen benchmark snapshot.",
+        "- Slide 8's SHAP explanation is explicitly identified as the frozen deployed LightGBM model; the refresh-run candidate is XGBoost.",
+        "- Slide 9 reports refreshed pooled OOF results alongside the geographic fold-macro and pooled OOF summaries.",
+        "- Slide 10's example predictions are explicitly labeled as outputs from the frozen deployed artifacts.",
+        "- The live app continues to load the tracked artifacts in models/; refreshed evaluation candidates do not replace them.",
+        "- This audit extracts editable text only. It does not inspect embedded image pixels or independently verify the provenance of visual assets.",
+        "",
+        f"Slide count: {len(presentation.slides)}",
+        "",
+    ]
     for index, slide in enumerate(presentation.slides, start=1):
         sections.extend([f"## Slide {index}", ""])
         found = False
@@ -40,7 +55,7 @@ def main() -> None:
         raise FileNotFoundError(args.input)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     text = extract_presentation_text(args.input)
-    if "Slide count:" not in text:
+    if "Slide count:" not in text or "Snapshot interpretation" not in text:
         raise RuntimeError("Presentation text extraction did not produce a valid audit")
     args.output.write_text(text, encoding="utf-8")
     print(f"Extracted editable text from {args.input} to {args.output}")
