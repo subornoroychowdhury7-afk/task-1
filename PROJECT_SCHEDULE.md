@@ -44,4 +44,4 @@
 - [x] Executed `Task1_Predict_Restaurant_Ratings.ipynb` synced with `src/` and documentation
 - [x] All deliverables committed and pushed to GitHub (`https://github.com/subornoroychowdhury7-afk/task-1`)
 
-*Note: External Cognifyz internship submission actions (recording a personal LinkedIn demo video and submitting the external program form once released) remain with the intern.*
+*Note: External Cognifyz submission actions (reviewing the final repository and submitting the external program form once released) remain with the intern. A demo video is not a project deliverable.*
