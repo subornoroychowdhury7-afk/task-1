@@ -12,11 +12,37 @@ All primary benchmarks use a stratified **70% / 15% / 15% row-level** Train / Va
 
 | Benchmark Track & Analytical Role | Validation-Selected Winner | Val RMSE | Test MSE | Test RMSE | Test MAE | Test $R^2$ | Brand-Cluster 95% CI ($R^2$) | Row 5-Fold CV $R^2$ | Brand-Grouped `GroupKFold` $R^2$ |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Track B — Primary Quality Benchmark** (`Aggregate rating > 0`, $n=7,403$) | **LightGBM** *(XGBoost: Test `0.3152`, $R^2$ `0.6689`)* | `0.3262` | `0.0998` | `0.3160` | `0.2362` | **`0.6674`** | `[0.6312, 0.6988]` | `0.6621 ± 0.0297` | `0.6195 ± 0.0377` *(3×5 rep. GroupKFold, XGB)* |
+| **Track B — Primary Quality Benchmark** (`Aggregate rating > 0`, $n=7,403$) | **LightGBM** *(XGBoost: Test `0.3152`, $R^2$ `0.6689`)* | `0.3262` | `0.0998` | `0.3160` | `0.2362` | **`0.6674`** | `[0.6312, 0.6988]` | `0.6621 ± 0.0297` | `0.6201 ± 0.0379` *(3×5 rep. GroupKFold, XGB)* |
 | **Track C — Pre-Launch Cold-Start** (No `Votes`, $n=7,403$) | **XGBoost** | `0.3690` | `0.1259` | `0.3549` | `0.2755` | **`0.5804`** | `[0.5426, 0.6158]` | — | `0.5275 ± 0.0293` *(3×5 rep. GroupKFold, XGB)* |
 | **Track A — Full-Dataset Benchmark** (Includes `0.0` Unrated, $n=9,550$) | **XGBoost** *(Hurdle: Test `0.2763`, $R^2$ `0.9666`)* | `0.2865` | `0.0768` | `0.2772` | `0.1834` | **`0.9664`** | `[0.9616, 0.9712]` | `0.9651 ± 0.0020` | `0.9611 ± 0.0049` *(5-fold GroupKFold)* |
 | **Repeated Unseen-Brand Sensitivity** (5-split `GroupShuffleSplit` by normalized `Restaurant Name`) | **XGBoost** (mean `1,909.2` unseen outlets/split) | — | — | `0.3096 ± 0.0115` (all) / `0.3512 ± 0.0129` (rated) | — | — | — | — | `0.9579 ± 0.0039` (all) / `0.6047 ± 0.0331` (rated) |
 | **Geographic Holdout CV** (5-fold `GroupKFold` by `(Country Code, City)`, rated only) | **HistGradientBoosting** *(unseen cities)* | — | — | `0.3864 ± 0.0215` (rated) | `0.2893 ± 0.0118` | — | — | — | `0.4068 ± 0.1582` (unseen cities) |
+
+
+### Latest full evaluation refresh (2026-12-04)
+
+The automated full rerun produced the following **refresh-run** held-out results (selected strictly by validation RMSE). These are reported separately from the frozen model artifacts currently committed under `models/`; the refresh workflow deliberately writes candidate artifacts to a temporary runner directory and does not replace the deployed artifact set.
+
+| Track | Refresh-run winner | Validation RMSE | Test RMSE | Test MAE | Test R² |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Track B — Rated quality | XGBoost | 0.3247 | 0.3141 | 0.2334 | 0.6712 |
+| Track C — Cold-start (no Votes) | XGBoost | 0.3671 | 0.3545 | 0.2755 | 0.5813 |
+| Track A — Full dataset | XGBoost | 0.2868 | 0.2771 | 0.1832 | 0.9664 |
+
+**Snapshot distinction:** the benchmark table above and the current Streamlit artifact set retain the previously frozen Track B LightGBM result (Test RMSE 0.3160, MAE 0.2362, R² 0.6674). The refresh rerun independently selected XGBoost by validation RMSE and its test result is recorded in `reports/track_b_rated_metrics.csv`. Do not imply that the currently deployed app has been switched to the refresh-run XGBoost candidate; tracked model artifacts were intentionally left unchanged.
+
+### Refreshed pooled out-of-fold (OOF) generalization
+
+Pooled OOF metrics below aggregate each held-out prediction once. They are distinct from fold-macro means and standard deviations, which weight folds equally. All rated OOF reports cover 7,403 rows; full-dataset reports cover 9,550 rows.
+
+| Evaluation design (refresh run) | Model | Pooled OOF RMSE | Pooled OOF MAE | Pooled OOF R² | Coverage |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Restaurant-name GroupKFold, rated | XGBoost | 0.3416 | 0.2452 | 0.6173 | 7,403 rows / 5,692 name groups |
+| Repeated restaurant-name GroupKFold, rated (3×5) | XGBoost | 0.3405 ± 0.0018 | 0.2454 ± 0.0015 | 0.6198 ± 0.0039 | 7,403 rows per repeat |
+| Repeated restaurant-name GroupKFold, cold-start | XGBoost | 0.3791 ± 0.0013 | 0.2887 ± 0.0007 | 0.5285 ± 0.0031 | 7,403 rows per repeat |
+| Geographic GroupKFold, rated | HistGradientBoosting | 0.4081 | 0.2996 | 0.4537 | 7,403 rows / 141 cities |
+
+For repeated OOF rows, the ± values are the standard deviation across the three repeat-level pooled estimates—not fold-level dispersion and not a confidence interval. Restaurant Name remains a proxy for chain identity, not a verified chain identifier. Geographic pooled OOF metrics should be preferred over a simple macro-average of fold R² when fold sizes differ substantially.
 
 
 ### Baseline Comparison (Frozen Test Split)
@@ -36,8 +62,8 @@ The baseline rows are already included in the frozen per-track CSV reports (Naiv
 1. **Why Track B (`R² = 0.6674`) is the Primary Quality Benchmark**: Across all `9,551` raw rows, **100.0%** of the `2,148` unrated restaurants (`Aggregate rating == 0.0`) have `Votes <= 3`, while **100.0%** of the `7,403` rated restaurants (`1.8`–`4.9`) have `Votes >= 4` with zero exceptions. Much of Track A's `R² = 0.9664` reflects detecting that exact rating-status threshold; Track B isolates true quality prediction among rated venues.
 2. **Why Track C (`R² = 0.5804`) Matters for New Openings**: `Votes` accrues only *after* customer engagement and cannot be assumed for a newly opening restaurant. Track C evaluates cold-start predictive accuracy solely from geography, cuisines, currency-normalized pricing, and operational attributes.
 3. **Why Brand-Grouped GroupKFold (0.6195) and Geographic Holdout CV complement Row-Level CV (0.6621)**: Row-level CV can place outlets from the same restaurant chain in both training and validation folds. Shuffled repeated GroupKFold (3 × 5 folds; the repeats reuse the same dataset/groups and are not 15 independent experiments) and GroupShuffleSplit by Unicode-normalized Restaurant Name hold out entire restaurant-name groups for Tracks B and C (0.5275 ± 0.0293). Geographic Holdout CV groups by (Country Code, City), so every evaluated city is excluded from that fold's training data.
-   > **Fold-macro vs pooled OOF metrics**: Fold-level CV summaries give every fold equal weight, while pooled out-of-fold (OOF) metrics concatenate held-out predictions and weight each row once. This distinction matters when GroupKFold folds have unequal row counts. The training functions now emit pooled OOF RMSE, MAE, and R² for restaurant-name-grouped CV (group_oof_*), repeated restaurant-name-grouped CV (repeat-level pooled estimates and dispersion in repeated_group_oof_*), and geographic holdout CV (geo_oof_*). The checked-in CSVs and headline metrics remain the previously generated results until the full evaluation is rerun; do not present newly added columns as already measured.
-   > **Geographic evaluation caveat**: The frozen geographic fold file has highly unequal test sizes (313, 430, 391, 1,218, and 5,051 rows). Therefore, the currently reported 0.4068 ± 0.1582 is the unweighted mean and standard deviation of the five fold-level R² values; it is not a pooled out-of-fold R². Do not compare the macro-fold R² directly with the row-level test R² as if they were the same estimand.
+   > **Fold-macro vs pooled OOF metrics**: Fold-level CV summaries give every fold equal weight, while pooled out-of-fold (OOF) metrics concatenate held-out predictions and weight each row once. This distinction matters when GroupKFold folds have unequal row counts. The training functions now emit pooled OOF RMSE, MAE, and R² for restaurant-name-grouped CV (group_oof_*), repeated restaurant-name-grouped CV (repeat-level pooled estimates and dispersion in repeated_group_oof_*), and geographic holdout CV (geo_oof_*). The 2026-12-04 full refresh has now regenerated the checked-in CSVs on the review branch. The pooled values are measured outputs from that run; see the refresh table above and the matching CSV columns.
+   > **Geographic evaluation caveat**: The geographic fold file has highly unequal test sizes. The refresh reports both fold-macro R² (0.4068 ± 0.1582) and pooled OOF R² (0.4537); these are different estimands. Prefer pooled OOF for an overall row-weighted summary, while retaining fold-macro dispersion to show geographic variability.
    > **Brand-proxy limitation**: Restaurant Name is only a proxy for real-world chain identity because the dataset has no explicit chain identifier. Unrelated restaurants may share generic names, and a chain may use different naming conventions across outlets. Interpret these results as unseen-restaurant-name-group generalization.
 4. **Metric Scope & Uncertainty Clarification**: Conventional Adjusted $R^2$ is computed strictly for linear models (`LinearRegression`, `RidgeCV`), while nonlinear models are compared using RMSE, MAE, $R^2$, 5-fold row + restaurant-name-group cross-validation, and 95% bootstrap CIs. Note the distinction between **row-level bootstrap 95% CIs** (which assume independent rows) and **restaurant-name-cluster** / **geographic-cluster** bootstrap 95% CIs (which account for within-chain or within-city correlation); neither is a guaranteed prediction interval for an individual restaurant.
 
