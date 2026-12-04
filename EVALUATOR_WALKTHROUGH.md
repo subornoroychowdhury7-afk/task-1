@@ -10,7 +10,7 @@ This guide lets an evaluator inspect the working application and supporting evid
 1. Open the repository README and review the three prediction tracks and their separate intended use cases.
 2. Open **Actions** and confirm the latest workflow on `main` completed successfully.
 3. Review the test suite under `tests/`, the canonical implementation under `src/`, and the saved-artifact manifest at `models/manifest.json`.
-4. Review the validation-scope caveat: the supplied dataset has no timestamp or independent external dataset, so temporal and external validation are not claimed.
+4. Review [DATASET_PROVENANCE.md](DATASET_PROVENANCE.md) for the task-supplied dataset's source status and reuse boundaries. The supplied data has no timestamp or independent external dataset, so temporal and external validation are not claimed.
 
 ## 2. Inspect the live application
 
@@ -44,7 +44,7 @@ Prioritize these repository artifacts:
 - `reports/slice_analysis_best_rated.csv`: held-out performance across geography and price ranges.
 - `reports/residual_diagnostics_best_rated.csv`: held-out bias, RMSE, MAE, median and 90th-percentile absolute error, and within-tolerance rates.
 - `reports/summary.json`: compact machine-readable evaluation summary.
-- `reports/presentation_text_audit.md`: extracted editable slide text for checking that the presentation agrees with the final benchmark and validation caveats.
+- `reports/presentation_text_audit.md`: extracted editable slide text plus a snapshot warning. Slides 6, 8, 9, and 10 retain older frozen-snapshot figures/model labels; use the README's latest-refresh section and refreshed reports for the December 4 evaluation results. Do not present the older deck figures as the latest refresh.
 
 Use pooled OOF columns when comparing grouped evaluation with unequal fold sizes. Fold-macro metrics give each fold equal weight; pooled OOF metrics combine held-out predictions row by row. Repeated GroupKFold repeats reuse the same dataset and groups and are not independent experiments.
 

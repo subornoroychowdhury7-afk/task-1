@@ -2,7 +2,7 @@
 
 [![CI — Tests & Portable Linux Verification](https://github.com/subornoroychowdhury7-afk/task-1/actions/workflows/ci.yml/badge.svg)](https://github.com/subornoroychowdhury7-afk/task-1/actions/workflows/ci.yml)
 
-A modular, leakage-free, and unit-tested **production-oriented ML pipeline** for **Cognifyz Technologies Machine Learning Internship — Task 1: Predict Restaurant Ratings**, supporting lightweight inference (`requirements-inference.txt`), a Streamlit dashboard (`app.py`), local Python CLI training, automated Linux CI via GitHub Actions + `pytest`, Jupyter Notebook exploration, and Google Colab execution from a single canonical source implementation in [`src/`](src/). *(Scope note: this repository includes the training/evaluation pipeline, SHA-256 artifact integrity manifest, validated inference CLI, and lightweight diagnostic monitoring.)*
+A modular, leakage-free, and unit-tested **deployment-oriented ML pipeline** for **Cognifyz Technologies Machine Learning Internship — Task 1: Predict Restaurant Ratings**, supporting lightweight inference (`requirements-inference.txt`), a Streamlit dashboard (`app.py`), local Python CLI training, automated Linux CI via GitHub Actions + `pytest`, Jupyter Notebook exploration, and Google Colab execution from a single canonical source implementation in [`src/`](src/). *(Scope note: this repository includes the training/evaluation pipeline, SHA-256 artifact integrity manifest, validated inference CLI, and lightweight diagnostic monitoring.)*
 
 ---
 
@@ -61,7 +61,7 @@ The baseline rows are already included in the frozen per-track CSV reports (Naiv
 ### Interpreting the Three Tracks & Group Validation Correctly
 1. **Why Track B (`R² = 0.6674`) is the Primary Quality Benchmark**: Across all `9,551` raw rows, **100.0%** of the `2,148` unrated restaurants (`Aggregate rating == 0.0`) have `Votes <= 3`, while **100.0%** of the `7,403` rated restaurants (`1.8`–`4.9`) have `Votes >= 4` with zero exceptions. Much of Track A's `R² = 0.9664` reflects detecting that exact rating-status threshold; Track B isolates true quality prediction among rated venues.
 2. **Why Track C (`R² = 0.5804`) Matters for New Openings**: `Votes` accrues only *after* customer engagement and cannot be assumed for a newly opening restaurant. Track C evaluates cold-start predictive accuracy solely from geography, cuisines, currency-normalized pricing, and operational attributes.
-3. **Why Brand-Grouped GroupKFold (0.6195) and Geographic Holdout CV complement Row-Level CV (0.6621)**: Row-level CV can place outlets from the same restaurant chain in both training and validation folds. Shuffled repeated GroupKFold (3 × 5 folds; the repeats reuse the same dataset/groups and are not 15 independent experiments) and GroupShuffleSplit by Unicode-normalized Restaurant Name hold out entire restaurant-name groups for Tracks B and C (0.5275 ± 0.0293). Geographic Holdout CV groups by (Country Code, City), so every evaluated city is excluded from that fold's training data.
+3. **Why Grouped and Geographic Validation Complement Row-Level CV**: Row-level CV can place outlets with the same restaurant name in both training and validation folds. The frozen benchmark table reports fold-macro grouped-CV summaries (Track B: `0.6201 ± 0.0379`; Track C: `0.5275 ± 0.0293`), while the 2026-12-04 refresh section reports repeat-level pooled OOF R² (`0.6198 ± 0.0039` and `0.5285 ± 0.0031`, respectively). These are different aggregation summaries and must not be substituted for one another. Repeated GroupKFold reuses the same dataset/groups and does not represent 15 independent experiments. Restaurant Name is a proxy for chain identity, not a verified chain identifier. Geographic GroupKFold by `(Country Code, City)` excludes each evaluated city from that fold's training data.
    > **Fold-macro vs pooled OOF metrics**: Fold-level CV summaries give every fold equal weight, while pooled out-of-fold (OOF) metrics concatenate held-out predictions and weight each row once. This distinction matters when GroupKFold folds have unequal row counts. The training functions now emit pooled OOF RMSE, MAE, and R² for restaurant-name-grouped CV (group_oof_*), repeated restaurant-name-grouped CV (repeat-level pooled estimates and dispersion in repeated_group_oof_*), and geographic holdout CV (geo_oof_*). The 2026-12-04 full refresh has now regenerated the checked-in CSVs on the review branch. The pooled values are measured outputs from that run; see the refresh table above and the matching CSV columns.
    > **Geographic evaluation caveat**: The geographic fold file has highly unequal test sizes. The refresh reports both fold-macro R² (0.4068 ± 0.1582) and pooled OOF R² (0.4537); these are different estimands. Prefer pooled OOF for an overall row-weighted summary, while retaining fold-macro dispersion to show geographic variability.
    > **Brand-proxy limitation**: Restaurant Name is only a proxy for real-world chain identity because the dataset has no explicit chain identifier. Unrelated restaurants may share generic names, and a chain may use different naming conventions across outlets. Interpret these results as unseen-restaurant-name-group generalization.
@@ -210,7 +210,7 @@ Run the interactive dashboard locally on Windows/macOS/Linux:
 pip install -r requirements.txt
 streamlit run app.py
 ```
-`app.py` integrates all three SHA-256-verified pipelines (`models/manifest.json`), single-restaurant prediction with coordinate map & validation error handling, batch CSV scoring with PSI drift monitoring (`src/monitoring.py`), and frozen benchmark/SHAP visualizations.
+`app.py` integrates all three SHA-256-verified frozen prediction pipelines (`models/manifest.json`), single-restaurant prediction with coordinate map and validation error handling, batch CSV scoring with PSI drift monitoring (`src/monitoring.py`), and the latest report-driven benchmark/SHAP views. The benchmark views identify the refreshed evaluation snapshot separately from the frozen artifacts used for live predictions.
 
 To deploy to **Streamlit Community Cloud**:
 1. Sign in at [share.streamlit.io](https://share.streamlit.io/) with GitHub.
@@ -219,7 +219,7 @@ To deploy to **Streamlit Community Cloud**:
 4. Click **Deploy!** (Streamlit Cloud installs `requirements.txt` and uses `.streamlit/config.toml`).
 5. After deployment, verify the app loads all three model artifacts and that the sidebar reports successful SHA-256 integrity checks and no critical compatibility errors.
 6. For an existing deployment, check its configured Python version before making changes. Do not delete the working app until a replacement deployment has been verified and its URL, secrets, and settings have been accounted for.
-7. Once live, add your deployed app URL and screenshots below.
+7. The currently configured deployment URL is listed above. After any replacement deployment, update the URL and screenshots only after verifying all three predictions, SHA-256 checks, and batch-scoring behavior.
 
 
 ### 7. Evaluator Walkthrough (Live Application; No Video Required)
@@ -254,7 +254,10 @@ Open [Task1_Predict_Restaurant_Ratings.ipynb](Task1_Predict_Restaurant_Ratings.i
 
 ## 5. Dataset Provenance, Attribution & Licensing
 
-- **Code License (MIT)**: The [MIT License](LICENSE) in this repository applies **strictly to the first-party Python source code, tests, dashboard (`app.py`), and documentation**. It does **not** re-license `Dataset .csv`.
-- **Dataset Attribution & Usage Terms (`Dataset .csv`)**:
-  - **Source**: Distributed as `Dataset .csv` (`9,551` rows × `21` columns) by **Cognifyz Technologies** for the Machine Learning Internship Program (Task 1) and derived from the public **Zomato Restaurant Dataset**.
-  - **Ownership & Terms**: All original data copyrights, trademarks, and downstream usage terms belong to Zomato / the original dataset creators and Cognifyz Technologies. Use `Dataset .csv` strictly for educational, evaluation, and non-commercial portfolio purposes in accordance with the original provider's terms.
+- **Task input**: `Dataset .csv` was supplied to the project as the Cognifyz Technologies Machine Learning Internship Task 1 dataset (9,551 rows × 21 columns before the documented removal of one QA staging row).
+- **Upstream reference**: Its schema and dimensions match the public [Zomato Restaurants Data dataset by Shruti Mehta on Kaggle](https://www.kaggle.com/datasets/shrutimehta/zomato-restaurants-data). This is an upstream reference based on the matching dataset description and schema; this repository does **not** claim that the Cognifyz-provided file has been verified byte-for-byte against a particular Kaggle revision.
+- **Source age and scope**: Treat these records as a historical snapshot, not current restaurant inventory, prices, ratings, or market conditions. The dataset has no observation timestamp, so temporal validation and current-market claims are not supported.
+- **Rights and redistribution**: The MIT [code license](LICENSE) applies only to first-party source code, tests, dashboard, and documentation. It does not grant rights to the CSV or to Zomato-originated content. The public Kaggle listing and the original data-source terms should be checked directly before reuse or redistribution; the fact that the file was supplied for this internship task is not, by itself, a general redistribution license. No commercial-use or sublicensing rights are asserted here.
+- **Reproducibility**: The CSV is retained as the task input expected by the training and notebook workflows. If a reviewer cannot access it through this repository, place the authorized task-provided copy at the documented `Dataset .csv` path before running the pipeline. Do not replace it with a different Kaggle revision without rerunning the full evaluation and recording the new source/version.
+
+For the detailed source-status record and limitations, see [DATASET_PROVENANCE.md](DATASET_PROVENANCE.md).
