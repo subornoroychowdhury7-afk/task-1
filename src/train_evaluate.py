@@ -308,11 +308,6 @@ def run_group_cv_by_brand(
     gkf = GroupKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
 
     cv_records = []
-    # Keep one out-of-fold prediction per row so the geographic report can include
-    # pooled metrics. Macro-averaging fold R² gives a small city-fold the same
-    # weight as a fold containing thousands of rows.
-    oof_true: dict[str, list[np.ndarray]] = {}
-    oof_pred: dict[str, list[np.ndarray]] = {}
     for fold, (tr_idx, te_idx) in enumerate(gkf.split(df_clean, y, groups=groups), 1):
         df_tr = df_clean.iloc[tr_idx].reset_index(drop=True)
         df_te = df_clean.iloc[te_idx].reset_index(drop=True)
