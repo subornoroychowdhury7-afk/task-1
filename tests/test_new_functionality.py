@@ -450,6 +450,27 @@ def test_monitoring_500_row_reference_and_controlled_shift():
     assert drift["predictions"]["psi_status"] == "drift"
 
 
+
+def test_demo_batch_generator_writes_inference_only_csvs(tmp_path: Path):
+    """Verify the evaluator demo generator creates schema-safe stable and shifted CSVs."""
+    from scripts.create_demo_batches import create_demo_batches
+
+    stable_path, shifted_path = create_demo_batches(
+        csv_path=PROJECT_ROOT / "Dataset .csv",
+        output_dir=tmp_path,
+        rows=30,
+        random_state=7,
+    )
+    stable = pd.read_csv(stable_path)
+    shifted = pd.read_csv(shifted_path)
+
+    assert len(stable) == len(shifted) == 30
+    assert "Aggregate rating" not in stable.columns
+    assert "Rating text" not in stable.columns
+    assert "Rating color" not in stable.columns
+    assert (shifted["City"] == "Synthetic Drift City").all()
+    assert np.array_equal(shifted["Votes"].to_numpy(), stable["Votes"].to_numpy() * 10)
+
 def test_geographic_cv_reports_pooled_out_of_fold_metrics(monkeypatch):
     """Ensure geographic CV reports pooled OOF metrics alongside macro fold summaries."""
     from sklearn.dummy import DummyRegressor
