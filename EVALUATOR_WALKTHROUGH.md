@@ -20,7 +20,7 @@ Open the Streamlit application and confirm that all three saved pipelines load w
 - **Track C — Cold start:** select the no-Votes pipeline and provide the remaining required restaurant attributes. This models the pre-launch scenario.
 - **Track A — Full dataset:** inspect the all-record prediction track. Its high R² must be interpreted carefully because the dataset contains a strong rated/unrated regime split.
 
-A single prediction demonstrates inference functionality, not predictive accuracy. Accuracy claims should come from the held-out and cross-validation reports.
+A single prediction demonstrates inference functionality, not predictive accuracy. Accuracy claims should come from the held-out and cross-validation reports. For the December 4 refresh-run candidate metrics, use the README's latest-refresh tables and refreshed CSV reports; do not infer those candidate metrics from the live app, which still loads the frozen deployed artifacts.
 
 ## 3. Inspect batch scoring and monitoring
 
