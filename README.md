@@ -85,6 +85,9 @@ task-1/
 │   ├── train_evaluate.py                      # Portable CLI training, repeated GroupKFold, geo holdout CV & train+val retrain
 │   ├── monitoring.py                          # Lightweight diagnostic drift monitoring (numeric/categorical PSI & NA-safe missingness)
 │   └── inference.py                           # Validated RestaurantRatingPipeline, SHA-256 manifest & compatibility checks
+├── scripts/
+│   └── create_demo_batches.py                  # Reproducible stable/controlled-shift 500-row CSV demo batches
+├── DEMO_SCRIPT.md                              # Evaluator video walkthrough and narration guide
 ├── tests/
 │   ├── __init__.py
 │   ├── test_pipeline.py                       # Core leakage, preprocessing, inference & artifact tests
