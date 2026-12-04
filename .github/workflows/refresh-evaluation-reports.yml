@@ -1,6 +1,13 @@
 name: Refresh Full Evaluation Reports
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "src/train_evaluate.py"
+      - "Task1_Predict_Restaurant_Ratings.ipynb"
+      - "scripts/extract_presentation_text.py"
+      - ".github/workflows/refresh-evaluation-reports.yml"
   workflow_dispatch:
 
 permissions:
