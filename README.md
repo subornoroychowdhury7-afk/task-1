@@ -211,9 +211,9 @@ Upload `stable_batch_500.csv` to demonstrate ordinary batch scoring and `control
 
 ### 8. Refreshing Full Evaluation Evidence
 
-The manual **Refresh Full Evaluation Reports** GitHub Actions workflow reruns the canonical training/evaluation CLI on the complete supplied dataset, regenerates row-level, restaurant-name-grouped, repeated-grouped, and geographic pooled OOF metrics, writes held-out residual/subgroup diagnostics for all three tracks, and extracts editable text from the presentation for a consistency audit.
+The **Refresh Full Evaluation Reports** GitHub Actions workflow runs automatically when evaluation source code or the notebook changes on `main` (and can also be dispatched manually). It reruns the canonical training/evaluation CLI on the complete supplied dataset, regenerates row-level, restaurant-name-grouped, repeated-grouped, and geographic pooled OOF metrics, writes held-out residual/subgroup diagnostics for all three tracks, and extracts editable text from the presentation for a consistency audit.
 
-1. Open **Actions → Refresh Full Evaluation Reports → Run workflow** on `main`.
+1. After an evaluation-code or notebook change is merged to `main`, open the workflow run under **Actions → Refresh Full Evaluation Reports**. You can also select **Run workflow** to request a fresh run manually.
 2. Wait for the full evaluation and automated report-integrity checks to complete.
 3. The workflow creates a review branch containing regenerated `reports/*.csv`, `reports/summary.json`, and `reports/presentation_text_audit.md`; open a pull request from that branch and review the measured outputs before merging.
 4. The workflow writes deployment model artifacts only to the runner's temporary directory. It does **not** replace the tracked `models/*.joblib` files or `models/manifest.json`.
