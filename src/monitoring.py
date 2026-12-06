@@ -251,8 +251,38 @@ def monitor_inference_batch(
     - Population Stability Index (PSI) for numeric and categorical features
     - Prediction distribution drift (mean shift + PSI)
     """
+    if not isinstance(df_raw, pd.DataFrame):
+        raise TypeError("df_raw must be a pandas DataFrame.")
+    if df_raw.empty:
+        raise ValueError("Cannot monitor an empty inference batch.")
+
     preds_arr = np.asarray(preds, dtype=float).ravel()
     n_rows = int(len(df_raw))
+    if preds_arr.size != n_rows:
+        raise ValueError(
+            f"Prediction count must match the inference batch size; got {preds_arr.size} "
+            f"predictions for {n_rows} rows."
+        )
+    if not np.isfinite(preds_arr).all():
+        raise ValueError("Inference predictions must contain only finite values.")
+    if ((preds_arr < 0.0) | (preds_arr > 4.9)).any():
+        raise ValueError("Inference predictions must lie within [0.0, 4.9].")
+    if isinstance(latency_ms, bool) or not np.isfinite(latency_ms) or latency_ms < 0.0:
+        raise ValueError("latency_ms must be a finite non-negative number.")
+    if isinstance(min_batch_size, bool) or not isinstance(min_batch_size, int) or min_batch_size < 1:
+        raise ValueError("min_batch_size must be a positive integer.")
+    for threshold_name, threshold_value in (
+        ("z_alert_threshold", z_alert_threshold),
+        ("missing_delta_threshold", missing_delta_threshold),
+        ("psi_alert_threshold", psi_alert_threshold),
+    ):
+        if (
+            isinstance(threshold_value, bool)
+            or not np.isfinite(threshold_value)
+            or threshold_value < 0.0
+        ):
+            raise ValueError(f"{threshold_name} must be a finite non-negative number.")
+
     numeric_summary: dict[str, dict[str, float]] = {}
     categorical_summary: dict[str, dict[str, Any]] = {}
     drift_alerts: list[str] = []
