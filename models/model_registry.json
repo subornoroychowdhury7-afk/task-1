@@ -1,0 +1,66 @@
+{
+  "registry_schema_version": "1.0.0",
+  "registry_updated_utc": "2026-12-06T00:00:00Z",
+  "registry_policy": "Only artifacts listed under active_artifacts are treated as deployed. Candidate metrics are evidence only and do not imply promotion.",
+  "training_snapshot": {
+    "dataset_path": "Dataset .csv",
+    "raw_rows": 9551,
+    "rows_after_documented_qa_removal": 9550,
+    "observation_timestamp_column": null,
+    "dataset_sha256": null,
+    "provenance_document": "DATASET_PROVENANCE.md",
+    "temporal_validation_supported": false
+  },
+  "active_artifacts": {
+    "track_a_full": {
+      "path": "models/best_full_pipeline.joblib",
+      "model_name": "XGBoost",
+      "sha256": "47d5e9a9d16c8a3695ec2573992982000e17c0301c78cf90fb8656a2631f9f23",
+      "artifact_manifest_created_utc": "2026-12-03T06:17:03Z",
+      "status": "tracked_frozen_artifact",
+      "frozen_test_metrics": {
+        "rmse": 0.2772,
+        "mae": 0.1834,
+        "r2": 0.9664
+      },
+      "metric_caveat": "The full-dataset result partly reflects the dataset-specific unrated/rated regime threshold and is not the primary rated-quality measure."
+    },
+    "track_b_rated": {
+      "path": "models/best_rated_pipeline.joblib",
+      "model_name": "LightGBM",
+      "sha256": "8e26e0ea942f31220714618ee955588b7fae56eb5368e2c0d088e7914d0f0f9b",
+      "artifact_manifest_created_utc": "2026-12-03T06:17:03Z",
+      "status": "tracked_frozen_artifact",
+      "frozen_test_metrics": {
+        "rmse": 0.3160,
+        "mae": 0.2362,
+        "r2": 0.6674
+      },
+      "metric_caveat": "Primary quality benchmark for rated restaurants on the supplied historical snapshot."
+    },
+    "track_c_coldstart": {
+      "path": "models/best_coldstart_pipeline.joblib",
+      "model_name": "XGBoost",
+      "sha256": "fd6f4db76f037230b2a6a4eec8bc8a0b18c26c16fd127b500c05d79023789ae4",
+      "artifact_manifest_created_utc": "2026-12-03T06:17:03Z",
+      "status": "tracked_frozen_artifact",
+      "frozen_test_metrics": {
+        "rmse": 0.3549,
+        "mae": 0.2755,
+        "r2": 0.5804
+      },
+      "metric_caveat": "No-Votes proxy evaluated on rated rows; not an independently sampled cohort of new restaurant openings."
+    }
+  },
+  "candidate_evaluations": [
+    {
+      "evaluation_snapshot": "2026-12-04 full refresh",
+      "status": "not_promoted",
+      "candidate_model": "XGBoost",
+      "track_b_rated": {"test_rmse": 0.3141, "test_mae": 0.2334, "test_r2": 0.6712},
+      "track_c_coldstart": {"test_rmse": 0.3545, "test_mae": 0.2755, "test_r2": 0.5813},
+      "track_a_full": {"test_rmse": 0.2771, "test_mae": 0.1832, "test_r2": 0.9664},
+      "promotion_note": "Candidate results are not the metrics or model artifacts used by the currently tracked application. Promotion requires reviewed evaluation reports, compatibility checks, artifact generation, manifest regeneration and a separate deployment change."
+    }
+  ]
+}
