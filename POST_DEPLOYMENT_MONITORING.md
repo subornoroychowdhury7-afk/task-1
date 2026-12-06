@@ -39,7 +39,7 @@ The report includes MSE, RMSE, MAE, R² (when mathematically defined), predictio
 
 - The evaluate_labeled_batch() helper is a retrospective metric calculator. The dashboard now writes prediction metadata with stable Prediction IDs through src/event_store.py, and the event-store CLI can attach delayed labels by ID. The event store does not itself collect labels from a third-party source, authenticate their provenance, schedule checks, or deliver alerts.
 - The CLI verifies IDs are non-null and unique within the supplied CSV; it cannot prove that the upstream join is semantically correct.
-- The current Streamlit app's local storage is not a durable event store. A production implementation still needs persistent prediction/label storage and an auditable join key.
+- The default SQLite event store is not durable on ephemeral hosts. Hosted deployments must configure managed PostgreSQL to retain prediction/label history across restarts; the Prediction ID is the auditable join key.
 - Ratings can change over time. Define a label window before interpreting error as model degradation.
 - Distribution drift and model-quality degradation are different signals. Continue to inspect both.
 - These metrics describe the labeled batch; they are not per-restaurant prediction intervals or a substitute for temporal/external validation.
