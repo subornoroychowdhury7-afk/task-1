@@ -46,9 +46,13 @@ These are support diagnostics, not a calibrated confidence score, prediction int
 
 The dashboard assigns a Prediction ID to every scored row and stores model name, track, artifact SHA-256, prediction, timestamp and input-support flags. Raw restaurant inputs and labels included in a scoring upload are not copied to the event store.
 
-The default SQLite store is suitable for local development only. A hosted app with ephemeral filesystem must use managed PostgreSQL to retain events across restarts:
+The default SQLite store is suitable for local development only. A hosted app with ephemeral filesystem must use managed PostgreSQL to retain events across restarts. Install the optional driver:
 ```bash
 pip install -e ".[postgres]"
+```
+
+For Streamlit Community Cloud, add this to the app's Secrets settings (TOML); do not commit credentials:
+```toml
 PREDICTION_EVENT_STORE_URL = "postgresql://USER:PASSWORD@HOST:5432/DATABASE"
 ```
 
