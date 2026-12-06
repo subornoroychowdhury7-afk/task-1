@@ -227,10 +227,29 @@ class PredictionEventStore:
             max_rmse=max_rmse,
             min_within_0_50_pct=min_within_0_50_pct,
         )
+        group_reports = []
+        group_cols = ["track", "model_name", "model_version"]
+        for keys, group in frame.groupby(group_cols, dropna=False):
+            metrics = evaluate_labeled_batch(
+                group["actual_rating"].to_numpy(dtype=float),
+                group["predicted_rating"].to_numpy(dtype=float),
+                max_mae=max_mae,
+                max_rmse=max_rmse,
+                min_within_0_50_pct=min_within_0_50_pct,
+            )
+            group_reports.append({
+                "track": str(keys[0]),
+                "model_name": str(keys[1]),
+                "model_version": str(keys[2]),
+                "metrics": metrics["metrics"],
+                "alerts": metrics["alerts"],
+                "batch_size": metrics["batch_size"],
+            })
         report["grouping"] = {
             "model_versions": sorted(frame["model_version"].astype(str).unique().tolist()),
             "tracks": sorted(frame["track"].astype(str).unique().tolist()),
             "models": sorted(frame["model_name"].astype(str).unique().tolist()),
+            "by_track_model_version": group_reports,
         }
         report["source"] = "prediction_event_store"
         return report
