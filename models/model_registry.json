@@ -1,6 +1,6 @@
 {
   "registry_schema_version": "1.0.0",
-  "registry_updated_utc": "2026-12-06T00:00:00Z",
+  "registry_updated_date": "2026-12-06",
   "registry_policy": "Only artifacts listed under active_artifacts are treated as deployed. Candidate metrics are evidence only and do not imply promotion.",
   "training_snapshot": {
     "dataset_path": "Dataset .csv",
