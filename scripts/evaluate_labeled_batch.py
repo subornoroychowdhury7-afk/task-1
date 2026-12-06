@@ -17,6 +17,7 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from src.monitoring import evaluate_labeled_batch
@@ -28,7 +29,7 @@ def main() -> None:
     parser.add_argument("--id-col", default="Prediction ID")
     parser.add_argument("--actual-col", default="Aggregate rating")
     parser.add_argument("--prediction-col", default="Predicted Rating")
-    parser.add_argument("--exclude-unrated", action="store_true", help="Evaluate rated-only rows (actual rating > 0).")
+    parser.add_argument("--exclude-unrated", action="store_true", help="Exclude only rows whose actual rating is exactly 0 (the unrated sentinel).")
     parser.add_argument("--max-mae", type=float, default=None)
     parser.add_argument("--max-rmse", type=float, default=None)
     parser.add_argument("--min-within-0-50-pct", type=float, default=None)
@@ -53,8 +54,33 @@ def main() -> None:
 
     actual = pd.to_numeric(frame[args.actual_col], errors="coerce")
     predicted = pd.to_numeric(frame[args.prediction_col], errors="coerce")
+
+    # Validate the complete input before filtering. Otherwise NaN and negative
+    # labels also compare false to "> 0" and can silently disappear as "unrated".
+    for column_name, values in (
+        (args.actual_col, actual),
+        (args.prediction_col, predicted),
+    ):
+        numeric_values = values.to_numpy(dtype=float)
+        if not np.isfinite(numeric_values).all():
+            parser.error(
+                f"Column {column_name!r} must contain only finite numeric values."
+            )
+
+    if ((actual < 0.0) | (actual > 4.9)).any():
+        parser.error(
+            f"Column {args.actual_col!r} must contain ratings within [0.0, 4.9]; "
+            "only exactly 0.0 is the unrated sentinel."
+        )
+    if ((predicted < 0.0) | (predicted > 4.9)).any():
+        parser.error(
+            f"Column {args.prediction_col!r} must contain predictions within [0.0, 4.9]."
+        )
+
     if args.exclude_unrated:
-        rated = actual > 0.0
+        # The actual rating is validated above; only the explicit 0.0 sentinel
+        # is excluded. Missing, malformed, negative, and out-of-range values fail.
+        rated = actual != 0.0
         actual = actual.loc[rated]
         predicted = predicted.loc[rated]
 
