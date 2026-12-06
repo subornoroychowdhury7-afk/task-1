@@ -676,8 +676,12 @@ def _render_batch_prediction_tab(
         return
 
     assert preds is not None and report is not None
+    artifact_hash = compute_file_sha256(MODELS_DIR / cfg["filename"])
     batch_key = hashlib.sha256(
-        raw_bytes + pipeline.track.encode("utf-8") + pipeline.model_name.encode("utf-8")
+        raw_bytes
+        + pipeline.track.encode("utf-8")
+        + pipeline.model_name.encode("utf-8")
+        + artifact_hash.encode("ascii")
     ).hexdigest()
     prediction_ids, event_error, event_backend, support = _persist_prediction_events(
         pipeline, df_batch, preds, cfg["filename"],
