@@ -1,4 +1,4 @@
-"""Append-only prediction event capture and delayed-label evaluation.
+"""Prediction event capture and delayed-label evaluation.
 
 SQLite is the zero-configuration local backend. Set PREDICTION_EVENT_STORE_URL to a
 PostgreSQL URL (and install the postgres extra) for shared persistent storage.
