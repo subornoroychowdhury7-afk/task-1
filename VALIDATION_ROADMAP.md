@@ -49,7 +49,7 @@ The dashboard assigns a Prediction ID to every scored row and stores model name,
 The default SQLite store is suitable for local development only. A hosted app with ephemeral filesystem must use managed PostgreSQL to retain events across restarts:
 ```bash
 pip install -e ".[postgres]"
-export PREDICTION_EVENT_STORE_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE"
+PREDICTION_EVENT_STORE_URL = "postgresql://USER:PASSWORD@HOST:5432/DATABASE"
 ```
 
 Export or obtain delayed outcomes with columns `Prediction ID` and `Aggregate rating`, then attach them:
