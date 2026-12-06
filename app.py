@@ -7,6 +7,7 @@ integrity verification (`models/manifest.json`), and lightweight drift monitorin
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -21,9 +22,11 @@ import streamlit as st
 
 from src.inference import (
     RestaurantRatingPipeline,
+    compute_file_sha256,
     load_pipeline,
     rating_tier_from_score,
 )
+from src.event_store import PredictionEventStore
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +222,58 @@ def load_reports() -> dict[str, Any]:
     if manifest_path.exists():
         data["manifest"] = json.loads(manifest_path.read_text(encoding="utf-8"))
     return data
+
+
+def _configured_event_store_url() -> str | None:
+    """Read a managed event-store URL from Streamlit secrets, if configured."""
+    try:
+        value = st.secrets.get("PREDICTION_EVENT_STORE_URL")
+        return str(value) if value else None
+    except Exception:
+        return None
+
+
+def _persist_prediction_events(
+    pipeline: RestaurantRatingPipeline,
+    df_input: pd.DataFrame,
+    predictions: np.ndarray,
+    artifact_filename: str,
+    idempotency_key: str | None = None,
+) -> tuple[list[str], str | None, str | None, pd.DataFrame | None]:
+    """Capture metadata-only prediction events without blocking inference on store failure."""
+    cache = st.session_state.setdefault("prediction_event_cache", {})
+    if len(cache) > 50:
+        cache.pop(next(iter(cache)))
+    if idempotency_key and idempotency_key in cache:
+        saved = cache[idempotency_key]
+        return saved["ids"], None, saved["backend"], saved.get("support")
+
+    try:
+        support = pipeline.input_support_report(df_input)
+        artifact_path = MODELS_DIR / artifact_filename
+        model_version = (
+            compute_file_sha256(artifact_path)
+            if artifact_path.exists()
+            else str(pipeline.metadata.get("artifact_schema_version", "unversioned"))
+        )
+        store = PredictionEventStore(database_url=_configured_event_store_url())
+        ids = store.record_predictions(
+            predictions,
+            model_name=pipeline.model_name,
+            track=pipeline.track,
+            model_version=model_version,
+            support_diagnostics=support.to_dict(orient="records"),
+        )
+        if idempotency_key:
+            cache[idempotency_key] = {
+                "ids": ids,
+                "backend": store.backend_description,
+                "support": support,
+            }
+        return ids, None, store.backend_description, support
+    except Exception as exc:
+        logger.exception("Could not persist prediction event metadata")
+        return [], str(exc), None, None
 
 
 def _run_validated_prediction(
@@ -428,8 +483,28 @@ def _render_single_prediction_tab(
         return
 
     assert preds is not None and report is not None
+    prediction_ids, event_error, event_backend, support = _persist_prediction_events(
+        pipeline, df_single, preds, cfg["filename"]
+    )
     score = float(preds[0])
     tier = rating_tier_from_score(score)
+    if prediction_ids:
+        st.caption(f"Prediction ID: {prediction_ids[0]} | Event store: {event_backend}")
+        if support is not None and support.iloc[0]["support_status"] != "supported":
+            st.warning(
+                "Input support needs review: "
+                + ", ".join(
+                    name for name, active in support.iloc[0].items()
+                    if name in {"unseen_city", "unseen_currency", "coordinates_missing", "cost_missing"}
+                    and bool(active)
+                )
+                + (f"; unseen cuisines: {int(support.iloc[0]['unseen_cuisine_count'])}"
+                   if int(support.iloc[0]["unseen_cuisine_count"]) else "")
+            )
+        if event_backend and event_backend.startswith("SQLite"):
+            st.caption("SQLite is local development storage; use a managed PostgreSQL URL for durable hosted event history.")
+    elif event_error:
+        st.warning(f"Prediction succeeded, but event logging was unavailable: {event_error}")
     tier_color = TIER_COLORS.get(tier, "#334155")
 
     res_col1, res_col2, res_col3 = st.columns([1.2, 1.2, 1.6])
@@ -601,7 +676,27 @@ def _render_batch_prediction_tab(
         return
 
     assert preds is not None and report is not None
+    artifact_hash = compute_file_sha256(MODELS_DIR / cfg["filename"])
+    batch_key = hashlib.sha256(
+        raw_bytes
+        + pipeline.track.encode("utf-8")
+        + pipeline.model_name.encode("utf-8")
+        + artifact_hash.encode("ascii")
+    ).hexdigest()
+    prediction_ids, event_error, event_backend, support = _persist_prediction_events(
+        pipeline, df_batch, preds, cfg["filename"],
+        idempotency_key=batch_key,
+    )
     out_df = df_batch.copy()
+    if prediction_ids:
+        out_df["Prediction ID"] = prediction_ids
+    if support is not None:
+        out_df["Input Support Status"] = support["support_status"].to_numpy()
+        out_df["Unseen City"] = support["unseen_city"].to_numpy()
+        out_df["Unseen Currency"] = support["unseen_currency"].to_numpy()
+        out_df["Unseen Cuisine Count"] = support["unseen_cuisine_count"].to_numpy()
+        out_df["Coordinates Missing"] = support["coordinates_missing"].to_numpy()
+        out_df["Cost Missing"] = support["cost_missing"].to_numpy()
     out_df["Predicted Rating"] = np.round(preds, 3)
     out_df["Predicted Tier"] = [rating_tier_from_score(float(p)) for p in preds]
 
@@ -631,6 +726,16 @@ def _render_batch_prediction_tab(
     m2.metric("Mean Predicted Rating", f"{float(np.mean(preds)):.3f}")
     m3.metric("Latency (ms)", f"{report['latency_ms']:.1f}")
     m4.metric("Drift Alerts", f"{len(report['drift_alerts'])}")
+
+    if prediction_ids:
+        st.caption(f"Recorded {len(prediction_ids):,} prediction event(s) | Event store: {event_backend}")
+        if support is not None and (support["support_status"] != "supported").any():
+            review_rows = int((support["support_status"] != "supported").sum())
+            st.warning(f"{review_rows:,} row(s) have unfamiliar categories or missing support fields; inspect the Input Support Status columns.")
+        if event_backend and event_backend.startswith("SQLite"):
+            st.info("The default SQLite event store is local and may be ephemeral on hosted app restarts. Configure PREDICTION_EVENT_STORE_URL with managed PostgreSQL for durable history.")
+    elif event_error:
+        st.warning(f"Predictions succeeded, but event logging was unavailable: {event_error}")
 
     if report.get("small_batch_warning"):
         st.info("Small batch (< 20 rows): PSI and mean-shift drift metrics may be noisy.")

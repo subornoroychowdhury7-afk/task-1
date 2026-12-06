@@ -81,7 +81,9 @@ The supplied 9,551-row dataset has no observation date/time field and no separat
 - **Optional Heavy Frameworks & Lightweight Inference**: [`src/models.py`](src/models.py) imports `xgboost`, `lightgbm`, `torch`, and `tensorflow`/`keras` optionally so saved pipelines and core `scikit-learn` models run cleanly using [`requirements-inference.txt`](requirements-inference.txt) without installing TensorFlow, PyTorch, or Jupyter.
 - **Artifact Compatibility, SHA-256 Integrity Manifest & Strict Inference Validation**: Every saved `.joblib` pipeline stores `artifact_schema_version` (`2.0.0`), `feature_schema_version`, `feature_schema_fingerprint`, `model_class`, and Python/package versions. `models/manifest.json` stores SHA-256 checksums for **checksum-based integrity verification** before `joblib.load()` deserialization (`load_pipeline(..., require_trusted_manifest=True)`), confirming the model matches the manifest (note: cryptographic proof of publisher authenticity requires signing the manifest or storing its expected hash in a separately trusted location). `strict_compatibility=True` enforces all schema and version metadata, while `validate_inference_dataframe()` and `validate_raw_training_dataframe()` reject duplicate columns, out-of-bounds coordinates, malformed/non-finite costs, boolean-as-numeric values, and negative/fractional `Country Code` or `Votes`.
 - **Lightweight Operational Monitoring (`src/monitoring.py`)**: `build_reference_profile()` and `monitor_inference_batch()` provide a lightweight diagnostic baseline (held-out validation prediction reference, numeric PSI, categorical PSI with sparse/unseen categories pooled into a tail bucket, Z-score mean shifts, missingness spikes, and optional JSONL logging) rather than a full production alerting platform. The categorical tail pooling reduces high-cardinality sampling noise; PSI remains a distribution-shift diagnostic, not a measure of model accuracy.
-- **Delayed-Label Quality Monitoring**: `evaluate_labeled_batch()` and `python -m scripts.evaluate_labeled_batch` calculate retrospective regression quality metrics and optional policy-threshold alerts after actual ratings have been matched to stored predictions. See [POST_DEPLOYMENT_MONITORING.md](POST_DEPLOYMENT_MONITORING.md). This utility does not itself collect or persist prediction/label events.
+- **Prediction Events & Delayed-Label Quality Monitoring**: `src/event_store.py` assigns stable Prediction IDs, stores prediction/model metadata and input-support flags, attaches later labels by ID, and computes retrospective quality metrics. It stores no raw restaurant inputs or labels included in the original scoring request. See [VALIDATION_ROADMAP.md](VALIDATION_ROADMAP.md). Local SQLite is not durable on ephemeral hosting; configure managed PostgreSQL for retained hosted history.
+- **Input-Support Diagnostics**: `RestaurantRatingPipeline.input_support_report()` flags unseen cities, currencies and cuisines plus missing coordinates/cost. These are out-of-domain review signals, not confidence scores or calibrated prediction intervals.
+- **Explicit Artifact Registry**: `models/model_registry.json` distinguishes active frozen artifacts from unpromoted candidate evaluations. See [MODEL_REGISTRY.md](MODEL_REGISTRY.md) for promotion and rollback rules.
 - **Deterministic Neural Reproducibility**: `PyTorchTabularRegressor` seeds Python, NumPy, PyTorch, CuDNN, deterministic algorithms (`warn_only=True`), and an explicit `torch.Generator` for `DataLoader(..., shuffle=True)`; `KerasTabularRegressor` seeds Keras and enables `tf.config.experimental.enable_op_determinism()`.
 - **Vectorized Preprocessing & Composite Geography Keys**: Coordinate and cost lookups in [`src/preprocessing.py`](src/preprocessing.py) are fully vectorized via composite `(Country Code, City)`, `(Country Code, City, Locality)`, and `(Currency, Price range)` maps, preventing cross-country city/locality collisions and cross-currency median mixing.
 - **Associational Interpretability**: SHAP (`TreeExplainer`) and permutation importance quantify how the model associates features (such as correlated engagement features `{Votes, log_votes, votes_rel_to_city}` and geographic encodings) with predicted ratings rather than implying causal effects.
@@ -103,6 +105,31 @@ python -m scripts.evaluate_labeled_batch labeled_predictions.csv \
 
 The configured thresholds are examples only and must be selected from a documented business objective. Read [POST_DEPLOYMENT_MONITORING.md](POST_DEPLOYMENT_MONITORING.md) for the required data contract and limitations.
 
+### Prediction event capture and delayed labels
+
+The Streamlit dashboard now adds a stable `Prediction ID` to scored CSV rows and writes metadata-only events to the configured event store. For local development, SQLite is used by default:
+
+```bash
+python -m src.event_store --sqlite-path data/prediction_events.sqlite3 evaluate
+```
+
+For durable shared hosted storage, install the optional PostgreSQL driver and configure a managed database URL through the deployment's secret manager:
+
+```bash
+pip install -e ".[postgres]"
+export PREDICTION_EVENT_STORE_URL="postgresql://USER:PASSWORD@HOST:5432/DATABASE"
+```
+
+Attach future labels exported with the original `Prediction ID`:
+
+```bash
+python -m src.event_store ingest-labels delayed_labels.csv \
+  --id-col "Prediction ID" --actual-col "Aggregate rating"
+python -m src.event_store evaluate --output reports/delayed_label_store_metrics.json
+```
+
+SQLite files are local development storage and may be lost on hosted app restarts. The event store records prediction metadata and support flags, not raw restaurant inputs; use a governed upstream data system if a separate input audit trail is required. See [VALIDATION_ROADMAP.md](VALIDATION_ROADMAP.md).
+
 ---
 
 ## 3. Repository Structure
@@ -116,6 +143,9 @@ task-1/
 ├── Task1_Predict_Restaurant_Ratings.ipynb     # Narrative EDA & evaluation notebook (imports src/)
 ├── PROJECT_SCHEDULE.md                        # Synchronized WBS, timeline, risk register & checklist
 ├── README.md                                  # Architecture, benchmark summary & usage guide
+├── MODEL_REGISTRY.md                          # Frozen artifact registry and promotion policy
+├── VALIDATION_ROADMAP.md                      # External validation protocol, OOD support & event capture
+├── POST_DEPLOYMENT_MONITORING.md               # Delayed-label monitoring contract and limitations
 ├── pyproject.toml                             # Packaging metadata & optional extras (inference, boost, dl, dev)
 ├── requirements-inference.txt                 # Minimal portable inference dependencies (no TF/PyTorch/Jupyter)
 ├── requirements-inference-linux.lock          # Pinned Linux (x86_64, Py3.12) inference lockfile via uv
@@ -130,6 +160,7 @@ task-1/
 │   ├── models.py                              # Optional-import model zoo, neural determinism & cluster bootstrap
 │   ├── train_evaluate.py                      # Portable CLI training, repeated GroupKFold, geo holdout CV & train+val retrain
 │   ├── monitoring.py                          # Input/prediction drift plus delayed-label quality metrics
+│   ├── event_store.py                          # Prediction IDs, SQLite/PostgreSQL event capture & label ingestion
 │   └── inference.py                           # Validated RestaurantRatingPipeline, SHA-256 manifest & compatibility checks
 ├── scripts/
 │   ├── create_demo_batches.py                  # Reproducible stable/controlled-shift 500-row CSV demo batches
@@ -138,8 +169,11 @@ task-1/
 ├── tests/
 │   ├── __init__.py
 │   ├── test_pipeline.py                       # Core leakage, preprocessing, inference & artifact tests
-│   └── test_new_functionality.py              # Repeated GroupKFold, manifest tampering, monitoring, Unicode & validation tests
-├── models/                                    # Train+Val retrained pipelines (.joblib) + SHA-256 manifest.json
+│   ├── test_new_functionality.py              # Repeated GroupKFold, manifest tampering, monitoring, Unicode & validation tests
+│   ├── test_event_store.py                     # Prediction event persistence and delayed-label tests
+│   ├── test_input_support.py                   # Out-of-domain support diagnostic tests
+│   └── test_model_registry.py                  # Registry-to-manifest SHA-256 consistency tests
+├── models/                                    # Train+Val pipelines, manifest.json and model_registry.json
 └── reports/                                   # Frozen test/CV/GroupKFold/geo-holdout CSVs, summary.json & figures/
 ```
 

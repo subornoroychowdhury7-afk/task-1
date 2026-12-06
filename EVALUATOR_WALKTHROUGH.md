@@ -22,7 +22,12 @@ Open the Streamlit application and confirm that all three saved pipelines load w
 
 A single prediction demonstrates inference functionality, not predictive accuracy. Accuracy claims should come from the held-out and cross-validation reports. For the December 4 refresh-run candidate metrics, use the README's latest-refresh tables and refreshed CSV reports; do not infer those candidate metrics from the live app, which still loads the frozen deployed artifacts.
 
-## 3. Inspect batch scoring and monitoring
+## 3. Inspect batch scoring, support diagnostics, and event IDs
+
+Score the sample batch and inspect the generated `Prediction ID`, `Input Support Status`, `Unseen City`, and `Unseen Currency` columns. These IDs are the join keys for delayed labels. The support fields indicate unfamiliar or missing inputs; they are not prediction confidence intervals.
+
+The dashboard records metadata-only prediction events. Local runs use SQLite by default. A hosted deployment should configure a managed PostgreSQL URL through Streamlit Secrets before treating the event history as durable.
+
 
 Generate the demonstration CSVs from the repository root:
 
