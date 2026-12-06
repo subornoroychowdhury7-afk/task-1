@@ -472,8 +472,28 @@ def _render_single_prediction_tab(
         return
 
     assert preds is not None and report is not None
+    prediction_ids, event_error, event_backend, support = _persist_prediction_events(
+        pipeline, df_single, preds, cfg["filename"]
+    )
     score = float(preds[0])
     tier = rating_tier_from_score(score)
+    if prediction_ids:
+        st.caption(f"Prediction ID: {prediction_ids[0]} | Event store: {event_backend}")
+        if support is not None and support.iloc[0]["support_status"] != "supported":
+            st.warning(
+                "Input support needs review: "
+                + ", ".join(
+                    name for name, active in support.iloc[0].items()
+                    if name in {"unseen_city", "unseen_currency", "coordinates_missing", "cost_missing"}
+                    and bool(active)
+                )
+                + (f"; unseen cuisines: {int(support.iloc[0]['unseen_cuisine_count'])}"
+                   if int(support.iloc[0]["unseen_cuisine_count"]) else "")
+            )
+        if event_backend and event_backend.startswith("SQLite"):
+            st.caption("SQLite is local development storage; use a managed PostgreSQL URL for durable hosted event history.")
+    elif event_error:
+        st.warning(f"Prediction succeeded, but event logging was unavailable: {event_error}")
     tier_color = TIER_COLORS.get(tier, "#334155")
 
     res_col1, res_col2, res_col3 = st.columns([1.2, 1.2, 1.6])
@@ -645,7 +665,20 @@ def _render_batch_prediction_tab(
         return
 
     assert preds is not None and report is not None
+    batch_key = hashlib.sha256(
+        raw_bytes + pipeline.track.encode("utf-8") + pipeline.model_name.encode("utf-8")
+    ).hexdigest()
+    prediction_ids, event_error, event_backend, support = _persist_prediction_events(
+        pipeline, df_batch, preds, TRACK_CONFIGS[selected_label]["filename"],
+        idempotency_key=batch_key,
+    )
     out_df = df_batch.copy()
+    if prediction_ids:
+        out_df["Prediction ID"] = prediction_ids
+    if support is not None:
+        out_df["Input Support Status"] = support["support_status"].to_numpy()
+        out_df["Unseen City"] = support["unseen_city"].to_numpy()
+        out_df["Unseen Currency"] = support["unseen_currency"].to_numpy()
     out_df["Predicted Rating"] = np.round(preds, 3)
     out_df["Predicted Tier"] = [rating_tier_from_score(float(p)) for p in preds]
 
@@ -675,6 +708,16 @@ def _render_batch_prediction_tab(
     m2.metric("Mean Predicted Rating", f"{float(np.mean(preds)):.3f}")
     m3.metric("Latency (ms)", f"{report['latency_ms']:.1f}")
     m4.metric("Drift Alerts", f"{len(report['drift_alerts'])}")
+
+    if prediction_ids:
+        st.caption(f"Recorded {len(prediction_ids):,} prediction event(s) | Event store: {event_backend}")
+        if support is not None and (support["support_status"] != "supported").any():
+            review_rows = int((support["support_status"] != "supported").sum())
+            st.warning(f"{review_rows:,} row(s) have unfamiliar categories or missing support fields; inspect the Input Support Status columns.")
+        if event_backend and event_backend.startswith("SQLite"):
+            st.info("The default SQLite event store is local and may be ephemeral on hosted app restarts. Configure PREDICTION_EVENT_STORE_URL with managed PostgreSQL for durable history.")
+    elif event_error:
+        st.warning(f"Predictions succeeded, but event logging was unavailable: {event_error}")
 
     if report.get("small_batch_warning"):
         st.info("Small batch (< 20 rows): PSI and mean-shift drift metrics may be noisy.")
