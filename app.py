@@ -694,6 +694,9 @@ def _render_batch_prediction_tab(
         out_df["Input Support Status"] = support["support_status"].to_numpy()
         out_df["Unseen City"] = support["unseen_city"].to_numpy()
         out_df["Unseen Currency"] = support["unseen_currency"].to_numpy()
+        out_df["Unseen Cuisine Count"] = support["unseen_cuisine_count"].to_numpy()
+        out_df["Coordinates Missing"] = support["coordinates_missing"].to_numpy()
+        out_df["Cost Missing"] = support["cost_missing"].to_numpy()
     out_df["Predicted Rating"] = np.round(preds, 3)
     out_df["Predicted Tier"] = [rating_tier_from_score(float(p)) for p in preds]
 
