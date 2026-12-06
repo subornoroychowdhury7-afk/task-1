@@ -40,6 +40,9 @@ notebook = [
 dev = [
     "pytest>=8.0.0",
 ]
+postgres = [
+    "psycopg[binary]>=3.2.0",
+]
 all = [
     "cognifyz-task1-restaurant-ratings[boost,dl,explain,notebook,dev]",
 ]
