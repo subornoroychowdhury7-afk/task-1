@@ -9,3 +9,4 @@ joblib==1.6.0
 xgboost==3.4.1
 lightgbm==4.7.0
 streamlit==1.68.0
+psycopg[binary]>=3.2.0
