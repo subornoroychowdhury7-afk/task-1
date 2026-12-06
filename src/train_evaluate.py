@@ -928,17 +928,17 @@ def main() -> None:
     cols_b = ["model", "val_rmse", "test_mse", "test_rmse", "test_mae", "test_r2", "test_adj_r2_linear_only"]
     print(track_b["results_df"][cols_b].round(4).to_string(index=False))
 
-    # Track C (PRE-LAUNCH COLD-START BENCHMARK: Rated Restaurants Only, NO Votes)
+    # Track C (NO-VOTES COLD-START PROXY: Rated Restaurants Only, NO Votes)
     track_c = run_benchmark_on_splits(
         df_train_b, df_val_b, df_test_b,
-        track_name="Track C: Cold-Start Pre-Launch (No Votes, n=7,403)",
+        track_name="Track C: No-Votes Cold-Start Proxy (n=7,403)",
         include_votes=False,
         include_keras=use_keras,
         include_hurdle=False,
         clip_min=1.8,
         clip_max=4.9,
     )
-    print("\n=== TRACK C (PRE-LAUNCH BENCHMARK): COLD-START (NO VOTES) METRICS ===")
+    print("\n=== TRACK C (NO-VOTES COLD-START PROXY) METRICS ===")
     print(track_c["results_df"][cols_b].round(4).to_string(index=False))
 
     # Track A (FULL-DATASET BENCHMARK: Includes Unrated Regime, n = 9,550)
