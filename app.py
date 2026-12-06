@@ -7,6 +7,7 @@ integrity verification (`models/manifest.json`), and lightweight drift monitorin
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -21,9 +22,11 @@ import streamlit as st
 
 from src.inference import (
     RestaurantRatingPipeline,
+    compute_file_sha256,
     load_pipeline,
     rating_tier_from_score,
 )
+from src.event_store import PredictionEventStore
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +222,47 @@ def load_reports() -> dict[str, Any]:
     if manifest_path.exists():
         data["manifest"] = json.loads(manifest_path.read_text(encoding="utf-8"))
     return data
+
+
+def _persist_prediction_events(
+    pipeline: RestaurantRatingPipeline,
+    df_input: pd.DataFrame,
+    predictions: np.ndarray,
+    artifact_filename: str,
+    idempotency_key: str | None = None,
+) -> tuple[list[str], str | None, str | None, pd.DataFrame | None]:
+    """Capture metadata-only prediction events without blocking inference on store failure."""
+    cache = st.session_state.setdefault("prediction_event_cache", {})
+    if idempotency_key and idempotency_key in cache:
+        saved = cache[idempotency_key]
+        return saved["ids"], None, saved["backend"], saved.get("support")
+
+    try:
+        support = pipeline.input_support_report(df_input)
+        artifact_path = MODELS_DIR / artifact_filename
+        model_version = (
+            compute_file_sha256(artifact_path)
+            if artifact_path.exists()
+            else str(pipeline.metadata.get("artifact_schema_version", "unversioned"))
+        )
+        store = PredictionEventStore()
+        ids = store.record_predictions(
+            predictions,
+            model_name=pipeline.model_name,
+            track=pipeline.track,
+            model_version=model_version,
+            support_diagnostics=support.to_dict(orient="records"),
+        )
+        if idempotency_key:
+            cache[idempotency_key] = {
+                "ids": ids,
+                "backend": store.backend_description,
+                "support": support,
+            }
+        return ids, None, store.backend_description, support
+    except Exception as exc:
+        logger.exception("Could not persist prediction event metadata")
+        return [], str(exc), None, None
 
 
 def _run_validated_prediction(
