@@ -28,9 +28,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-inference.txt pytest ruff
       - name: Lint new event-store and support-diagnostic code
-        run: ruff check src/event_store.py tests/test_event_store.py tests/test_input_support.py
+        run: ruff check src/event_store.py tests/test_event_store.py tests/test_input_support.py tests/test_model_registry.py
       - name: Run event-store and out-of-domain tests
-        run: pytest -q tests/test_event_store.py tests/test_input_support.py
+        run: pytest -q tests/test_event_store.py tests/test_input_support.py tests/test_model_registry.py
 
   lightweight-inference-and-tests:
     name: Linux Lightweight Inference & Pytest (Py${{ matrix.python-version }})
