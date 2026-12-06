@@ -393,3 +393,105 @@ def monitor_inference_batch(
             fh.write(json.dumps(report) + "\n")
 
     return report
+
+def evaluate_labeled_batch(
+    y_true: np.ndarray | pd.Series,
+    y_pred: np.ndarray | pd.Series,
+    *,
+    max_mae: float | None = None,
+    max_rmse: float | None = None,
+    min_within_0_50_pct: float | None = None,
+    min_batch_size: int = 20,
+) -> dict[str, Any]:
+    """Evaluate predictions after matching ground-truth labels become available.
+
+    This is a retrospective quality check, separate from feature/prediction drift.
+    Callers must join labels to the original predictions using a stable prediction
+    or record ID before passing aligned arrays. This function does not collect,
+    join, persist, or authenticate labels.
+
+    Optional thresholds add simple operational alerts. They are policy inputs,
+    not learned thresholds; choose them from business requirements and a stable
+    validation baseline rather than tuning them on the batch being monitored.
+    """
+    actual = np.asarray(y_true, dtype=float).ravel()
+    predicted = np.asarray(y_pred, dtype=float).ravel()
+
+    if actual.size == 0:
+        raise ValueError("A labeled batch must contain at least one row.")
+    if actual.size != predicted.size:
+        raise ValueError(
+            f"Ground-truth and prediction arrays must have identical row counts; "
+            f"got {actual.size} and {predicted.size}."
+        )
+    if not np.isfinite(actual).all() or not np.isfinite(predicted).all():
+        raise ValueError("Ground-truth labels and predictions must contain only finite values.")
+    if ((actual < 0.0) | (actual > 4.9)).any():
+        raise ValueError("Ground-truth restaurant ratings must lie within [0.0, 4.9].")
+    if ((predicted < 0.0) | (predicted > 4.9)).any():
+        raise ValueError("Predicted restaurant ratings must lie within [0.0, 4.9].")
+    if isinstance(min_batch_size, bool) or not isinstance(min_batch_size, int) or min_batch_size < 1:
+        raise ValueError("min_batch_size must be a positive integer.")
+
+    for name, value in (("max_mae", max_mae), ("max_rmse", max_rmse)):
+        if value is not None and (
+            isinstance(value, bool) or not np.isfinite(value) or value < 0.0
+        ):
+            raise ValueError(f"{name} must be a finite non-negative number or None.")
+    if min_within_0_50_pct is not None and (
+        isinstance(min_within_0_50_pct, bool)
+        or not np.isfinite(min_within_0_50_pct)
+        or not 0.0 <= min_within_0_50_pct <= 100.0
+    ):
+        raise ValueError("min_within_0_50_pct must be within [0, 100] or None.")
+
+    residual = predicted - actual
+    abs_error = np.abs(residual)
+    mse = float(np.mean(np.square(residual)))
+    mae = float(np.mean(abs_error))
+    rmse = float(np.sqrt(mse))
+    target_ss = float(np.sum(np.square(actual - np.mean(actual))))
+    r2 = (
+        float(1.0 - np.sum(np.square(residual)) / target_ss)
+        if actual.size >= 2 and target_ss > 0.0
+        else None
+    )
+    within_025 = float(np.mean(abs_error <= 0.25) * 100.0)
+    within_050 = float(np.mean(abs_error <= 0.50) * 100.0)
+
+    alerts: list[str] = []
+    if max_mae is not None and mae > max_mae:
+        alerts.append(f"MAE {mae:.4f} exceeds configured maximum {max_mae:.4f}.")
+    if max_rmse is not None and rmse > max_rmse:
+        alerts.append(f"RMSE {rmse:.4f} exceeds configured maximum {max_rmse:.4f}.")
+    if min_within_0_50_pct is not None and within_050 < min_within_0_50_pct:
+        alerts.append(
+            f"Within-0.50 accuracy {within_050:.2f}% is below configured minimum "
+            f"{min_within_0_50_pct:.2f}%."
+        )
+
+    return {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "scope": "retrospective_labeled_batch",
+        "batch_size": int(actual.size),
+        "small_batch_warning": bool(actual.size < min_batch_size),
+        "metrics": {
+            "mse": mse,
+            "rmse": rmse,
+            "mae": mae,
+            "r2": r2,
+            "bias_pred_minus_actual": float(np.mean(residual)),
+            "median_absolute_error": float(np.median(abs_error)),
+            "p90_absolute_error": float(np.quantile(abs_error, 0.90)),
+            "p95_absolute_error": float(np.quantile(abs_error, 0.95)),
+            "within_0_25_pct": within_025,
+            "within_0_50_pct": within_050,
+        },
+        "configured_thresholds": {
+            "max_mae": max_mae,
+            "max_rmse": max_rmse,
+            "min_within_0_50_pct": min_within_0_50_pct,
+        },
+        "alerts": alerts,
+    }
+
