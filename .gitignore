@@ -20,3 +20,12 @@ Thumbs.db
 
 # Locally generated evaluator demo batches (derived from the supplied dataset)
 demo_data/
+
+
+# Local prediction-event storage and deployment secrets
+data/
+*.sqlite
+*.sqlite3
+*.db
+.env
+.streamlit/secrets.toml
