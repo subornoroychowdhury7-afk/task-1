@@ -81,9 +81,27 @@ The supplied 9,551-row dataset has no observation date/time field and no separat
 - **Optional Heavy Frameworks & Lightweight Inference**: [`src/models.py`](src/models.py) imports `xgboost`, `lightgbm`, `torch`, and `tensorflow`/`keras` optionally so saved pipelines and core `scikit-learn` models run cleanly using [`requirements-inference.txt`](requirements-inference.txt) without installing TensorFlow, PyTorch, or Jupyter.
 - **Artifact Compatibility, SHA-256 Integrity Manifest & Strict Inference Validation**: Every saved `.joblib` pipeline stores `artifact_schema_version` (`2.0.0`), `feature_schema_version`, `feature_schema_fingerprint`, `model_class`, and Python/package versions. `models/manifest.json` stores SHA-256 checksums for **checksum-based integrity verification** before `joblib.load()` deserialization (`load_pipeline(..., require_trusted_manifest=True)`), confirming the model matches the manifest (note: cryptographic proof of publisher authenticity requires signing the manifest or storing its expected hash in a separately trusted location). `strict_compatibility=True` enforces all schema and version metadata, while `validate_inference_dataframe()` and `validate_raw_training_dataframe()` reject duplicate columns, out-of-bounds coordinates, malformed/non-finite costs, boolean-as-numeric values, and negative/fractional `Country Code` or `Votes`.
 - **Lightweight Operational Monitoring (`src/monitoring.py`)**: `build_reference_profile()` and `monitor_inference_batch()` provide a lightweight diagnostic baseline (held-out validation prediction reference, numeric PSI, categorical PSI with sparse/unseen categories pooled into a tail bucket, Z-score mean shifts, missingness spikes, and optional JSONL logging) rather than a full production alerting platform. The categorical tail pooling reduces high-cardinality sampling noise; PSI remains a distribution-shift diagnostic, not a measure of model accuracy.
+- **Delayed-Label Quality Monitoring**: `evaluate_labeled_batch()` and `python -m scripts.evaluate_labeled_batch` calculate retrospective regression quality metrics and optional policy-threshold alerts after actual ratings have been matched to stored predictions. See [POST_DEPLOYMENT_MONITORING.md](POST_DEPLOYMENT_MONITORING.md). This utility does not itself collect or persist prediction/label events.
 - **Deterministic Neural Reproducibility**: `PyTorchTabularRegressor` seeds Python, NumPy, PyTorch, CuDNN, deterministic algorithms (`warn_only=True`), and an explicit `torch.Generator` for `DataLoader(..., shuffle=True)`; `KerasTabularRegressor` seeds Keras and enables `tf.config.experimental.enable_op_determinism()`.
 - **Vectorized Preprocessing & Composite Geography Keys**: Coordinate and cost lookups in [`src/preprocessing.py`](src/preprocessing.py) are fully vectorized via composite `(Country Code, City)`, `(Country Code, City, Locality)`, and `(Currency, Price range)` maps, preventing cross-country city/locality collisions and cross-currency median mixing.
 - **Associational Interpretability**: SHAP (`TreeExplainer`) and permutation importance quantify how the model associates features (such as correlated engagement features `{Votes, log_votes, votes_rel_to_city}` and geographic encodings) with predicted ratings rather than implying causal effects.
+
+
+
+### Delayed-label quality check
+
+After a downstream system has joined actual ratings to their original predictions by a unique stable prediction ID, evaluate the matched batch:
+
+```bash
+python -m scripts.evaluate_labeled_batch labeled_predictions.csv \
+  --id-col "Prediction ID" \
+  --actual-col "Aggregate rating" \
+  --prediction-col "Predicted Rating" \
+  --max-mae 0.35 --max-rmse 0.45 \
+  --output reports/labeled_batch_metrics.json
+```
+
+The configured thresholds are examples only and must be selected from a documented business objective. Read [POST_DEPLOYMENT_MONITORING.md](POST_DEPLOYMENT_MONITORING.md) for the required data contract and limitations.
 
 ---
 
@@ -111,7 +129,7 @@ task-1/
 │   ├── preprocessing.py                       # Cleaning, raw validation, Unicode name normalization & RestaurantFeatureEngineer
 │   ├── models.py                              # Optional-import model zoo, neural determinism & cluster bootstrap
 │   ├── train_evaluate.py                      # Portable CLI training, repeated GroupKFold, geo holdout CV & train+val retrain
-│   ├── monitoring.py                          # Lightweight diagnostic drift monitoring (numeric/categorical PSI & NA-safe missingness)
+│   ├── monitoring.py                          # Input/prediction drift plus delayed-label quality metrics
 │   └── inference.py                           # Validated RestaurantRatingPipeline, SHA-256 manifest & compatibility checks
 ├── scripts/
 │   ├── create_demo_batches.py                  # Reproducible stable/controlled-shift 500-row CSV demo batches
