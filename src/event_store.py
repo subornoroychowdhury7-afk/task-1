@@ -173,7 +173,7 @@ class PredictionEventStore:
         if ((actual < 0.0) | (actual > 4.9)).any():
             raise ValueError("Actual ratings must lie within [0.0, 4.9].")
 
-        observed_at = datetime.now(timezone.utc).isoformat()
+        observed_at = datetime.now(UTC).isoformat()
         select_sql = self._sql("SELECT actual_rating FROM prediction_events WHERE prediction_id = ?")
         update_sql = self._sql("""
             UPDATE prediction_events
