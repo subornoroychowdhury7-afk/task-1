@@ -1,9 +1,13 @@
 """Tests for delayed-label quality and inference telemetry monitoring."""
 
+import json
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from scripts.evaluate_labeled_batch import main as evaluate_labeled_batch_cli
 from src.monitoring import evaluate_labeled_batch, monitor_inference_batch
 
 
@@ -77,3 +81,109 @@ def test_evaluate_labeled_batch_validates_policy_thresholds():
 def test_inference_monitor_rejects_invalid_batches(df, preds, latency, match):
     with pytest.raises(ValueError, match=match):
         monitor_inference_batch(df, preds, latency_ms=latency)
+
+
+
+def _run_labeled_batch_cli(tmp_path, monkeypatch, frame, extra_args):
+    csv_path = tmp_path / "labeled_predictions.csv"
+    report_path = tmp_path / "metrics.json"
+    frame.to_csv(csv_path, index=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "evaluate_labeled_batch",
+            str(csv_path),
+            *extra_args,
+            "--output",
+            str(report_path),
+        ],
+    )
+    evaluate_labeled_batch_cli()
+    return json.loads(report_path.read_text(encoding="utf-8"))
+
+
+def test_cli_excludes_only_explicit_zero_unrated_rows(tmp_path, monkeypatch):
+    frame = pd.DataFrame(
+        {
+            "Prediction ID": ["unrated-1", "rated-1"],
+            "Aggregate rating": [0.0, 4.0],
+            "Predicted Rating": [3.5, 3.8],
+        }
+    )
+
+    report = _run_labeled_batch_cli(
+        tmp_path, monkeypatch, frame, ["--exclude-unrated"]
+    )
+
+    assert report["rated_only"] is True
+    assert report["batch_size"] == 1
+    assert report["metrics"]["mae"] == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize(
+    ("invalid_actual", "error_message"),
+    [
+        (-0.1, "within [0.0, 4.9]"),
+        (5.0, "within [0.0, 4.9]"),
+        (np.nan, "finite numeric values"),
+        (np.inf, "finite numeric values"),
+        ("not-a-rating", "finite numeric values"),
+    ],
+)
+def test_cli_rejects_invalid_actuals_instead_of_dropping_them_as_unrated(
+    tmp_path, monkeypatch, capsys, invalid_actual, error_message
+):
+    frame = pd.DataFrame(
+        {
+            "Prediction ID": ["unrated-1", "invalid-1"],
+            "Aggregate rating": [0.0, invalid_actual],
+            "Predicted Rating": [3.5, 3.8],
+        }
+    )
+    csv_path = tmp_path / "labeled_predictions.csv"
+    frame.to_csv(csv_path, index=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "evaluate_labeled_batch",
+            str(csv_path),
+            "--exclude-unrated",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        evaluate_labeled_batch_cli()
+
+    assert exc_info.value.code == 2
+    assert error_message in capsys.readouterr().err
+
+
+def test_cli_rejects_invalid_prediction_even_on_unrated_row(
+    tmp_path, monkeypatch, capsys
+):
+    frame = pd.DataFrame(
+        {
+            "Prediction ID": ["unrated-1"],
+            "Aggregate rating": [0.0],
+            "Predicted Rating": [np.nan],
+        }
+    )
+    csv_path = tmp_path / "labeled_predictions.csv"
+    frame.to_csv(csv_path, index=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "evaluate_labeled_batch",
+            str(csv_path),
+            "--exclude-unrated",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        evaluate_labeled_batch_cli()
+
+    assert exc_info.value.code == 2
+    assert "Predicted Rating" in capsys.readouterr().err
