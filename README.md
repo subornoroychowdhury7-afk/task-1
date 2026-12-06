@@ -143,6 +143,9 @@ task-1/
 ├── Task1_Predict_Restaurant_Ratings.ipynb     # Narrative EDA & evaluation notebook (imports src/)
 ├── PROJECT_SCHEDULE.md                        # Synchronized WBS, timeline, risk register & checklist
 ├── README.md                                  # Architecture, benchmark summary & usage guide
+├── MODEL_REGISTRY.md                          # Frozen artifact registry and promotion policy
+├── VALIDATION_ROADMAP.md                      # External validation protocol, OOD support & event capture
+├── POST_DEPLOYMENT_MONITORING.md               # Delayed-label monitoring contract and limitations
 ├── pyproject.toml                             # Packaging metadata & optional extras (inference, boost, dl, dev)
 ├── requirements-inference.txt                 # Minimal portable inference dependencies (no TF/PyTorch/Jupyter)
 ├── requirements-inference-linux.lock          # Pinned Linux (x86_64, Py3.12) inference lockfile via uv
@@ -157,6 +160,7 @@ task-1/
 │   ├── models.py                              # Optional-import model zoo, neural determinism & cluster bootstrap
 │   ├── train_evaluate.py                      # Portable CLI training, repeated GroupKFold, geo holdout CV & train+val retrain
 │   ├── monitoring.py                          # Input/prediction drift plus delayed-label quality metrics
+│   ├── event_store.py                          # Prediction IDs, SQLite/PostgreSQL event capture & label ingestion
 │   └── inference.py                           # Validated RestaurantRatingPipeline, SHA-256 manifest & compatibility checks
 ├── scripts/
 │   ├── create_demo_batches.py                  # Reproducible stable/controlled-shift 500-row CSV demo batches
@@ -165,8 +169,11 @@ task-1/
 ├── tests/
 │   ├── __init__.py
 │   ├── test_pipeline.py                       # Core leakage, preprocessing, inference & artifact tests
-│   └── test_new_functionality.py              # Repeated GroupKFold, manifest tampering, monitoring, Unicode & validation tests
-├── models/                                    # Train+Val retrained pipelines (.joblib) + SHA-256 manifest.json
+│   ├── test_new_functionality.py              # Repeated GroupKFold, manifest tampering, monitoring, Unicode & validation tests
+│   ├── test_event_store.py                     # Prediction event persistence and delayed-label tests
+│   ├── test_input_support.py                   # Out-of-domain support diagnostic tests
+│   └── test_model_registry.py                  # Registry-to-manifest SHA-256 consistency tests
+├── models/                                    # Train+Val pipelines, manifest.json and model_registry.json
 └── reports/                                   # Frozen test/CV/GroupKFold/geo-holdout CSVs, summary.json & figures/
 ```
 
