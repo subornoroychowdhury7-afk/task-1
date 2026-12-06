@@ -548,6 +548,55 @@ class RestaurantRatingPipeline:
         )
         return preds, report
 
+    def input_support_report(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Flag unfamiliar categories and missing inputs without claiming calibrated uncertainty."""
+        validated = validate_inference_dataframe(df, require_votes=self.include_votes)
+        cleaned, _ = clean_raw_dataset(validated, drop_qa_rows=False)
+        fe = self.feature_engineer
+
+        known_cities = set(getattr(fe, "known_cities_", set()))
+        city_keys = _country_city_keys(cleaned).astype(str)
+        unseen_city = ~city_keys.isin(known_cities) if known_cities else pd.Series(False, index=cleaned.index)
+
+        known_currencies = set(getattr(fe, "known_currencies_", set()))
+        unseen_currency = (
+            ~cleaned["Currency"].astype(str).isin(known_currencies)
+            if known_currencies else pd.Series(False, index=cleaned.index)
+        )
+
+        known_cuisines = set(getattr(fe, "known_cuisines_", set()))
+        parsed = _parse_cuisines_series(cleaned["Cuisines"])
+        unseen_cuisine_count = [
+            sum(1 for cuisine in row if cuisine != "Unknown" and known_cuisines and cuisine not in known_cuisines)
+            for row in parsed
+        ]
+        coordinates_missing = cleaned["has_valid_coords"].to_numpy(dtype=float) == 0.0
+        cost_missing = cleaned["cost_was_missing"].to_numpy(dtype=float) == 1.0
+        rows = []
+        for i in range(len(cleaned)):
+            flags = {
+                "unseen_city": bool(unseen_city.iloc[i]),
+                "unseen_currency": bool(unseen_currency.iloc[i]),
+                "unseen_cuisine_count": int(unseen_cuisine_count[i]),
+                "coordinates_missing": bool(coordinates_missing[i]),
+                "cost_missing": bool(cost_missing[i]),
+            }
+            gaps = (
+                int(flags["unseen_city"])
+                + int(flags["unseen_currency"])
+                + int(flags["unseen_cuisine_count"] > 0)
+                + int(flags["coordinates_missing"])
+                + int(flags["cost_missing"])
+            )
+            flags["support_gap_count"] = gaps
+            flags["support_status"] = (
+                "supported" if gaps == 0 else
+                "needs_review" if gaps == 1 else
+                "multiple_support_gaps"
+            )
+            rows.append(flags)
+        return pd.DataFrame(rows, index=df.index)
+
     def predict_with_details(self, df: pd.DataFrame, warn_unseen: bool = True) -> pd.DataFrame:
         """Return restaurant metadata alongside predicted score and descriptive rating tier."""
         preds = self.predict(df, warn_unseen=warn_unseen)
