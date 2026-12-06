@@ -669,7 +669,7 @@ def _render_batch_prediction_tab(
         raw_bytes + pipeline.track.encode("utf-8") + pipeline.model_name.encode("utf-8")
     ).hexdigest()
     prediction_ids, event_error, event_backend, support = _persist_prediction_events(
-        pipeline, df_batch, preds, TRACK_CONFIGS[selected_label]["filename"],
+        pipeline, df_batch, preds, cfg["filename"],
         idempotency_key=batch_key,
     )
     out_df = df_batch.copy()
