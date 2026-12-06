@@ -224,6 +224,15 @@ def load_reports() -> dict[str, Any]:
     return data
 
 
+def _configured_event_store_url() -> str | None:
+    """Read a managed event-store URL from Streamlit secrets, if configured."""
+    try:
+        value = st.secrets.get("PREDICTION_EVENT_STORE_URL")
+        return str(value) if value else None
+    except Exception:
+        return None
+
+
 def _persist_prediction_events(
     pipeline: RestaurantRatingPipeline,
     df_input: pd.DataFrame,
@@ -233,6 +242,8 @@ def _persist_prediction_events(
 ) -> tuple[list[str], str | None, str | None, pd.DataFrame | None]:
     """Capture metadata-only prediction events without blocking inference on store failure."""
     cache = st.session_state.setdefault("prediction_event_cache", {})
+    if len(cache) > 50:
+        cache.pop(next(iter(cache)))
     if idempotency_key and idempotency_key in cache:
         saved = cache[idempotency_key]
         return saved["ids"], None, saved["backend"], saved.get("support")
@@ -245,7 +256,7 @@ def _persist_prediction_events(
             if artifact_path.exists()
             else str(pipeline.metadata.get("artifact_schema_version", "unversioned"))
         )
-        store = PredictionEventStore()
+        store = PredictionEventStore(database_url=_configured_event_store_url())
         ids = store.record_predictions(
             predictions,
             model_name=pipeline.model_name,
