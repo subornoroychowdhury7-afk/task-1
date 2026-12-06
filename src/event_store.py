@@ -144,7 +144,8 @@ class PredictionEventStore:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """)
         with self._connection() as conn:
-            conn.executemany(sql, rows)
+            for row in rows:
+                conn.execute(sql, row)
         return ids
 
     def attach_labels(
