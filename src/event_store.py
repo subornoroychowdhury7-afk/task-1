@@ -12,10 +12,11 @@ import json
 import os
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 from urllib.parse import unquote
 
 import numpy as np
@@ -126,7 +127,7 @@ class PredictionEventStore:
         if len(diagnostics) != len(values):
             raise ValueError("support_diagnostics length must match the prediction count.")
 
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(UTC).isoformat()
         ids = [str(uuid.uuid4()) for _ in values]
         rows = []
         for prediction_id, value, diagnostic in zip(ids, values, diagnostics):
