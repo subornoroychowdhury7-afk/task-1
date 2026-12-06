@@ -4,7 +4,6 @@ from sklearn.dummy import DummyRegressor
 
 from src.inference import RestaurantRatingPipeline
 from src.preprocessing import RestaurantFeatureEngineer, clean_raw_dataset
-
 from tests.test_pipeline import _make_synthetic_df
 
 
