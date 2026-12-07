@@ -218,10 +218,15 @@ def rating_tier_from_score(score: float) -> str:
     return "Excellent"
 
 
+def _contains_boolean_values(series: pd.Series) -> bool:
+    """Detect Python and NumPy booleans before pandas coerces them to 0/1."""
+    return pd.api.types.is_bool_dtype(series) or bool(
+        series.map(lambda value: isinstance(value, (bool, np.bool_))).any()
+    )
+
+
 def _validate_nonneg_int_column(series: pd.Series, col_name: str, zero_error_hint: str = "") -> pd.Series:
-    if pd.api.types.is_bool_dtype(series):
-        raise ValueError(f"Column '{col_name}' must be an integer, got boolean values.")
-    if series.apply(lambda v: isinstance(v, bool)).any():
+    if _contains_boolean_values(series):
         raise ValueError(f"Column '{col_name}' must be an integer, got boolean values.")
     coerced = pd.to_numeric(series, errors="coerce")
     bad_parse = series.notna() & coerced.isna()
@@ -280,7 +285,7 @@ def validate_inference_dataframe(df: pd.DataFrame, require_votes: bool = True) -
     nullable_numeric = {"Longitude", "Latitude", "Average Cost for two"}
     for col in REQUIRED_NUMERIC_COLUMNS:
         raw_series = validated[col]
-        if pd.api.types.is_bool_dtype(raw_series) or raw_series.apply(lambda v: isinstance(v, bool)).any():
+        if _contains_boolean_values(raw_series):
             raise ValueError(f"Column '{col}' must be numeric, got boolean values.")
         coerced = pd.to_numeric(raw_series, errors="coerce")
         bad_parse = raw_series.notna() & coerced.isna()

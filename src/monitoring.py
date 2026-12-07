@@ -84,7 +84,13 @@ def _compute_psi(
                 return None, "constant_reference_shifted"
             return 0.0, "ok"
 
-        edges = np.concatenate(([-np.inf], quantiles[1:-1], [np.inf]))
+        if len(quantiles) == 2:
+            # A binary reference feature has one meaningful split. Using only
+            # [-inf, inf] would put every value in one bin and hide all drift.
+            midpoint = quantiles[0] + (quantiles[1] - quantiles[0]) / 2.0
+            edges = np.array([-np.inf, midpoint, np.inf])
+        else:
+            edges = np.concatenate(([-np.inf], quantiles[1:-1], [np.inf]))
         expected_counts, _ = np.histogram(expected, bins=edges)
         actual_counts, _ = np.histogram(actual, bins=edges)
 
