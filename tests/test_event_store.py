@@ -85,3 +85,81 @@ def test_event_store_does_not_persist_raw_inputs(tmp_path):
     assert "restaurant_name" not in columns
     assert "address" not in columns
     assert prediction_id
+
+
+def test_event_store_rejects_boolean_labels(tmp_path):
+    store = PredictionEventStore(sqlite_path=tmp_path / "events.sqlite3")
+    prediction_id = store.record_predictions(
+        [3.5], model_name="LightGBM", track="track_b", model_version="test"
+    )[0]
+    with pytest.raises(ValueError, match="boolean"):
+        store.attach_labels(pd.DataFrame({
+            "Prediction ID": [prediction_id], "Aggregate rating": [True]
+        }))
+
+
+def test_postgresql_backend_query_translation_and_batches(monkeypatch):
+    """Exercise PostgreSQL SQL translation (%s), executemany, chunked IN lookup, and labeled read."""
+    import sys
+    import types
+
+    executed_queries: list[tuple[str, object]] = []
+    many_calls: list[tuple[str, list[tuple]]] = []
+
+    class _FakeCursor:
+        def __init__(self, rows=None, cols=None):
+            self._rows = rows or []
+            self.description = [types.SimpleNamespace(name=c) for c in (cols or [])]
+
+        def executemany(self, sql, params):
+            many_calls.append((sql, list(params)))
+
+        def fetchall(self):
+            return self._rows
+
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def cursor(self):
+            return _FakeCursor()
+
+        def execute(self, sql, params=None):
+            executed_queries.append((sql, params))
+            if "WHERE prediction_id IN" in sql:
+                return _FakeCursor(rows=[(params[0], None)], cols=["prediction_id", "actual_rating"])
+            if "FROM prediction_events" in sql:
+                cols = [
+                    "prediction_id", "created_at", "model_name", "track", "model_version",
+                    "predicted_rating", "actual_rating", "label_observed_at", "label_source",
+                ]
+                return _FakeCursor(
+                    rows=[("pid-1", "2026-12-07T00:00:00+00:00", "LightGBM", "track_b", "v1", 3.8, 4.0, "2026-12-07T01:00:00+00:00", "delayed_label_import")],
+                    cols=cols,
+                )
+            return _FakeCursor()
+
+    fake_psycopg = types.ModuleType("psycopg")
+    fake_psycopg.connect = lambda url: _FakeConn()
+    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+
+    store = PredictionEventStore("postgresql://user:pass@localhost:5432/db")
+    assert store.backend == "postgresql"
+    ids = store.record_predictions([3.8], model_name="LightGBM", track="track_b", model_version="v1")
+    assert len(ids) == 1
+    assert any("%s" in sql and len(rows) == 1 for sql, rows in many_calls)
+
+    attached = store.attach_labels(pd.DataFrame({"Prediction ID": ids, "Aggregate rating": [4.0]}))
+    assert attached == 1
+    assert any("UPDATE prediction_events" in sql and "%s" in sql for sql, _ in many_calls)
+    assert any("WHERE prediction_id IN (%s)" in sql for sql, _ in executed_queries)
+
+    labeled_df = store.get_labeled_events()
+    assert list(labeled_df["prediction_id"]) == ["pid-1"]
+    assert float(labeled_df.loc[0, "actual_rating"]) == 4.0

@@ -430,6 +430,22 @@ def monitor_inference_batch(
 
     return report
 
+def _coerce_rating_array(values: np.ndarray | pd.Series, name: str) -> np.ndarray:
+    """Validate non-boolean, finite numeric rating values in [0.0, 4.9]."""
+    raw_obj = np.asarray(values, dtype=object).ravel()
+    if any(isinstance(v, (bool, np.bool_)) for v in raw_obj):
+        raise ValueError(f"{name} must contain numeric ratings, not boolean values.")
+    try:
+        arr = np.asarray(values, dtype=float).ravel()
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must contain only finite values.") from exc
+    if not np.isfinite(arr).all():
+        raise ValueError(f"{name} must contain only finite values.")
+    if ((arr < 0.0) | (arr > 4.9)).any():
+        raise ValueError(f"{name} must lie within [0.0, 4.9].")
+    return arr
+
+
 def evaluate_labeled_batch(
     y_true: np.ndarray | pd.Series,
     y_pred: np.ndarray | pd.Series,
@@ -450,22 +466,18 @@ def evaluate_labeled_batch(
     not learned thresholds; choose them from business requirements and a stable
     validation baseline rather than tuning them on the batch being monitored.
     """
-    actual = np.asarray(y_true, dtype=float).ravel()
-    predicted = np.asarray(y_pred, dtype=float).ravel()
+    raw_true = np.asarray(y_true, dtype=object).ravel()
+    raw_pred = np.asarray(y_pred, dtype=object).ravel()
 
-    if actual.size == 0:
+    if raw_true.size == 0:
         raise ValueError("A labeled batch must contain at least one row.")
-    if actual.size != predicted.size:
+    if raw_true.size != raw_pred.size:
         raise ValueError(
             f"Ground-truth and prediction arrays must have identical row counts; "
-            f"got {actual.size} and {predicted.size}."
+            f"got {raw_true.size} and {raw_pred.size}."
         )
-    if not np.isfinite(actual).all() or not np.isfinite(predicted).all():
-        raise ValueError("Ground-truth labels and predictions must contain only finite values.")
-    if ((actual < 0.0) | (actual > 4.9)).any():
-        raise ValueError("Ground-truth restaurant ratings must lie within [0.0, 4.9].")
-    if ((predicted < 0.0) | (predicted > 4.9)).any():
-        raise ValueError("Predicted restaurant ratings must lie within [0.0, 4.9].")
+    actual = _coerce_rating_array(y_true, "Ground-truth restaurant ratings")
+    predicted = _coerce_rating_array(y_pred, "Predicted restaurant ratings")
     if isinstance(min_batch_size, bool) or not isinstance(min_batch_size, int) or min_batch_size < 1:
         raise ValueError("min_batch_size must be a positive integer.")
 

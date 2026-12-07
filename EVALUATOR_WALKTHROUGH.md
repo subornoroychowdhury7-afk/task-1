@@ -3,7 +3,7 @@
 **Live application:** https://task001.streamlit.app/  
 **Source repository:** https://github.com/subornoroychowdhury7-afk/task-1
 
-This guide lets an evaluator inspect the working application and supporting evidence directly. No video or screen recording is required.
+This guide lets an evaluator inspect the working application and supporting evidence directly without a screen recording. *(For official Cognifyz internship completion, `Machine Learning.pdf` Slides 3–5 additionally specify completing any 3 of 4 tasks and sharing a LinkedIn showcase video alongside the submission form.)*
 
 ## 1. Verify the project and reproducibility
 

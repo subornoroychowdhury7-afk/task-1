@@ -13,7 +13,7 @@ import os
 import sqlite3
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -24,7 +24,8 @@ import pandas as pd
 
 from src.monitoring import evaluate_labeled_batch
 
-DEFAULT_SQLITE_PATH = Path("data/prediction_events.sqlite3")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SQLITE_PATH = PROJECT_ROOT / "data" / "prediction_events.sqlite3"
 
 
 class PredictionEventStore:
@@ -145,8 +146,8 @@ class PredictionEventStore:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """)
         with self._connection() as conn:
-            for row in rows:
-                conn.execute(sql, row)
+            with closing(conn.cursor()) as cur:
+                cur.executemany(sql, rows)
         return ids
 
     def attach_labels(
@@ -167,6 +168,10 @@ class PredictionEventStore:
         ids = labels[id_column].astype(str).str.strip()
         if (ids == "").any() or ids.duplicated().any():
             raise ValueError("Prediction IDs must be non-empty and unique within the label batch.")
+        if pd.api.types.is_bool_dtype(labels[actual_column]) or labels[actual_column].apply(
+            lambda v: isinstance(v, (bool, np.bool_))
+        ).any():
+            raise ValueError("Actual ratings must be finite numeric values, not boolean values.")
         actual = pd.to_numeric(labels[actual_column], errors="coerce")
         if actual.isna().any() or not np.isfinite(actual.to_numpy(dtype=float)).all():
             raise ValueError("Actual ratings must be finite numeric values.")
@@ -174,22 +179,39 @@ class PredictionEventStore:
             raise ValueError("Actual ratings must lie within [0.0, 4.9].")
 
         observed_at = datetime.now(UTC).isoformat()
-        select_sql = self._sql("SELECT actual_rating FROM prediction_events WHERE prediction_id = ?")
-        update_sql = self._sql("""
-            UPDATE prediction_events
-            SET actual_rating = ?, label_observed_at = ?, label_source = ?
-            WHERE prediction_id = ? AND actual_rating IS NULL
-        """)
+        id_list = ids.tolist()
+        existing_labels: dict[str, float | None] = {}
+        chunk_size = 500
         with self._connection() as conn:
-            for prediction_id, value in zip(ids.tolist(), actual.to_numpy(dtype=float)):
-                existing = conn.execute(select_sql, (prediction_id,)).fetchone()
-                if existing is None:
+            for start in range(0, len(id_list), chunk_size):
+                chunk = id_list[start : start + chunk_size]
+                placeholders = ", ".join("?" for _ in chunk)
+                select_sql = self._sql(
+                    f"SELECT prediction_id, actual_rating FROM prediction_events WHERE prediction_id IN ({placeholders})"
+                )
+                for row in conn.execute(select_sql, tuple(chunk)).fetchall():
+                    pid = row["prediction_id"] if hasattr(row, "keys") else row[0]
+                    old_val = row["actual_rating"] if hasattr(row, "keys") else row[1]
+                    existing_labels[str(pid)] = old_val
+
+            for prediction_id in id_list:
+                if prediction_id not in existing_labels:
                     raise ValueError(f"Unknown Prediction ID: {prediction_id}")
-                old_label = existing["actual_rating"] if hasattr(existing, "keys") else existing[0]
-                if old_label is not None:
+                if existing_labels[prediction_id] is not None:
                     raise ValueError(f"Prediction ID already has an attached label: {prediction_id}")
-                conn.execute(update_sql, (float(value), observed_at, "delayed_label_import", prediction_id))
-        return len(ids)
+
+            update_sql = self._sql("""
+                UPDATE prediction_events
+                SET actual_rating = ?, label_observed_at = ?, label_source = ?
+                WHERE prediction_id = ? AND actual_rating IS NULL
+            """)
+            update_rows = [
+                (float(value), observed_at, "delayed_label_import", prediction_id)
+                for prediction_id, value in zip(id_list, actual.to_numpy(dtype=float))
+            ]
+            with closing(conn.cursor()) as cur:
+                cur.executemany(update_sql, update_rows)
+        return len(id_list)
 
     def get_labeled_events(self) -> pd.DataFrame:
         query = """

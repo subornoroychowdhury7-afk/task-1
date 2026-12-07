@@ -52,6 +52,8 @@ def test_evaluate_labeled_batch_handles_constant_target_without_fake_r2():
         ([3.0, np.nan], [3.0, 3.1], "finite"),
         ([5.0], [4.0], "within"),
         ([3.0], [np.inf], "finite"),
+        ([True], [3.5], "boolean"),
+        ([3.5], [False], "boolean"),
     ],
 )
 def test_evaluate_labeled_batch_rejects_invalid_inputs(y_true, y_pred, match):

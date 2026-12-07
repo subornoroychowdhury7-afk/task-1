@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import io
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -13,6 +11,14 @@ streamlit_testing = pytest.importorskip("streamlit.testing.v1")
 AppTest = streamlit_testing.AppTest
 
 APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_event_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep Streamlit AppTest runs from writing test rows into the repo's local SQLite file."""
+    import src.event_store as event_store_mod
+
+    monkeypatch.setattr(event_store_mod, "DEFAULT_SQLITE_PATH", tmp_path / "prediction_events.sqlite3")
 
 
 def _sample_row(with_votes: bool = True) -> dict:

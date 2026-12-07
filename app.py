@@ -26,6 +26,8 @@ from src.inference import (
     load_pipeline,
     rating_tier_from_score,
 )
+from src.monitoring import evaluate_labeled_batch
+import src.event_store as event_store_mod
 from src.event_store import PredictionEventStore
 
 logger = logging.getLogger(__name__)
@@ -55,8 +57,8 @@ TRACK_CONFIGS: dict[str, dict[str, Any]] = {
         "requires_votes": False,
         "range_label": "1.8 – 4.9",
         "description": (
-            "Designed for newly opening venues without historical `Votes`. "
-            "Cold-start performance is strongest when some geographic context is represented in training; "
+            "No-Votes cold-start proxy evaluated on rated venues without `Votes` (not a separately validated "
+            "new-opening cohort). Performance is strongest when geographic context is represented in training; "
             "predictions for entirely unseen cities are less reliable."
         ),
     },
@@ -166,6 +168,7 @@ st.markdown(
     .block-container { padding-top: 1.5rem; padding-bottom: 2rem; }
     .metric-card {
         background: #ffffff;
+        color: #0f172a;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
         padding: 1rem 1.25rem;
@@ -233,6 +236,29 @@ def _configured_event_store_url() -> str | None:
         return None
 
 
+@st.cache_resource
+def _get_cached_event_store(database_url: str | None, sqlite_path_key: str) -> PredictionEventStore:
+    """Initialize and cache one PredictionEventStore per backend target."""
+    if database_url:
+        return PredictionEventStore(database_url=database_url)
+    return PredictionEventStore(sqlite_path=sqlite_path_key)
+
+
+def _artifact_version_sha(artifact_filename: str, fallback_version: str) -> str:
+    """Look up the cached manifest SHA-256 checksum without re-hashing the .joblib on every click."""
+    reports = load_reports()
+    manifest_sha = (
+        reports.get("manifest", {})
+        .get("artifacts", {})
+        .get(artifact_filename, {})
+        .get("sha256")
+    )
+    if manifest_sha:
+        return str(manifest_sha)
+    artifact_path = MODELS_DIR / artifact_filename
+    return compute_file_sha256(artifact_path) if artifact_path.exists() else fallback_version
+
+
 def _persist_prediction_events(
     pipeline: RestaurantRatingPipeline,
     df_input: pd.DataFrame,
@@ -250,13 +276,13 @@ def _persist_prediction_events(
 
     try:
         support = pipeline.input_support_report(df_input)
-        artifact_path = MODELS_DIR / artifact_filename
-        model_version = (
-            compute_file_sha256(artifact_path)
-            if artifact_path.exists()
-            else str(pipeline.metadata.get("artifact_schema_version", "unversioned"))
+        model_version = _artifact_version_sha(
+            artifact_filename,
+            str(pipeline.metadata.get("artifact_schema_version", "unversioned")),
         )
-        store = PredictionEventStore(database_url=_configured_event_store_url())
+        db_url = _configured_event_store_url()
+        sqlite_key = str(event_store_mod.DEFAULT_SQLITE_PATH)
+        store = _get_cached_event_store(db_url, sqlite_key)
         ids = store.record_predictions(
             predictions,
             model_name=pipeline.model_name,
@@ -483,8 +509,18 @@ def _render_single_prediction_tab(
         return
 
     assert preds is not None and report is not None
+    artifact_hash = _artifact_version_sha(
+        cfg["filename"],
+        str(pipeline.metadata.get("artifact_schema_version", "unversioned")),
+    )
+    single_key = hashlib.sha256(
+        json.dumps(row_dict, sort_keys=True).encode("utf-8")
+        + pipeline.track.encode("utf-8")
+        + pipeline.model_name.encode("utf-8")
+        + artifact_hash.encode("ascii")
+    ).hexdigest()
     prediction_ids, event_error, event_backend, support = _persist_prediction_events(
-        pipeline, df_single, preds, cfg["filename"]
+        pipeline, df_single, preds, cfg["filename"], idempotency_key=single_key
     )
     score = float(preds[0])
     tier = rating_tier_from_score(score)
@@ -524,7 +560,7 @@ def _render_single_prediction_tab(
             f"""
             <div class="metric-card">
                 <div style="font-size:0.85rem;color:#64748b;">Pipeline & Telemetry</div>
-                <div style="font-size:1.1rem;font-weight:600;margin-top:0.35rem;">{pipeline.model_name}</div>
+                <div style="font-size:1.1rem;font-weight:600;color:#0f172a;margin-top:0.35rem;">{pipeline.model_name}</div>
                 <div style="font-size:0.9rem;color:#475569;margin-top:0.25rem;">
                     Output Range: {cfg['range_label']}<br/>
                     Inference Latency: {report['latency_ms']:.2f} ms
@@ -676,7 +712,10 @@ def _render_batch_prediction_tab(
         return
 
     assert preds is not None and report is not None
-    artifact_hash = compute_file_sha256(MODELS_DIR / cfg["filename"])
+    artifact_hash = _artifact_version_sha(
+        cfg["filename"],
+        str(pipeline.metadata.get("artifact_schema_version", "unversioned")),
+    )
     batch_key = hashlib.sha256(
         raw_bytes
         + pipeline.track.encode("utf-8")
@@ -701,25 +740,42 @@ def _render_batch_prediction_tab(
     out_df["Predicted Tier"] = [rating_tier_from_score(float(p)) for p in preds]
 
     if "Aggregate rating" in df_batch.columns:
-        actual_num = pd.to_numeric(df_batch["Aggregate rating"], errors="coerce")
-        valid_mask = actual_num.notna() & np.isfinite(actual_num.to_numpy(dtype=float))
-        if valid_mask.any():
-            y_true = actual_num[valid_mask].to_numpy(dtype=float)
-            y_pred = preds[valid_mask.to_numpy()]
-            out_df["Actual Rating"] = actual_num
-            out_df["Error (Pred - Actual)"] = np.where(valid_mask, np.round(preds - actual_num.to_numpy(dtype=float), 3), np.nan)
-            eval_rmse = float(np.sqrt(np.mean((y_true - y_pred) ** 2)))
-            eval_mae = float(np.mean(np.abs(y_true - y_pred)))
-            within_05 = float(np.mean(np.abs(y_true - y_pred) <= 0.50) * 100.0)
-            tier_match = float(
-                np.mean([rating_tier_from_score(float(a)) == rating_tier_from_score(float(b)) for a, b in zip(y_true, y_pred)])
-                * 100.0
-            )
-            st.success(
-                f"Ground-truth accuracy check ({int(valid_mask.sum()):,} rows with `Aggregate rating`): "
-                f"**RMSE = {eval_rmse:.4f}** | **MAE = {eval_mae:.4f}** | "
-                f"**Within ±0.50 ★ = {within_05:.1f}%** | **Tier Match = {tier_match:.1f}%**"
-            )
+        raw_rating = df_batch["Aggregate rating"]
+        has_bool = pd.api.types.is_bool_dtype(raw_rating) or raw_rating.apply(
+            lambda v: isinstance(v, (bool, np.bool_))
+        ).any()
+        if has_bool:
+            st.warning("Column `Aggregate rating` contains boolean values; ground-truth accuracy check skipped.")
+        else:
+            actual_num = pd.to_numeric(raw_rating, errors="coerce")
+            valid_mask = actual_num.notna() & np.isfinite(actual_num.to_numpy(dtype=float))
+            if valid_mask.any():
+                y_true = actual_num[valid_mask].to_numpy(dtype=float)
+                y_pred = preds[valid_mask.to_numpy()]
+                try:
+                    labeled_rep = evaluate_labeled_batch(y_true, y_pred)
+                except ValueError as exc:
+                    st.warning(f"Skipped ground-truth accuracy check on `Aggregate rating`: {exc}")
+                else:
+                    out_df["Actual Rating"] = actual_num
+                    out_df["Error (Pred - Actual)"] = np.where(
+                        valid_mask, np.round(preds - actual_num.to_numpy(dtype=float), 3), np.nan
+                    )
+                    m_eval = labeled_rep["metrics"]
+                    tier_match = float(
+                        np.mean(
+                            [
+                                rating_tier_from_score(float(a)) == rating_tier_from_score(float(b))
+                                for a, b in zip(y_true, y_pred)
+                            ]
+                        )
+                        * 100.0
+                    )
+                    st.success(
+                        f"Ground-truth accuracy check ({int(valid_mask.sum()):,} rows with `Aggregate rating`): "
+                        f"**RMSE = {m_eval['rmse']:.4f}** | **MAE = {m_eval['mae']:.4f}** | "
+                        f"**Within ±0.50 ★ = {m_eval['within_0_50_pct']:.1f}%** | **Tier Match = {tier_match:.1f}%**"
+                    )
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Rows Scored", f"{len(out_df):,}")
@@ -801,9 +857,10 @@ def _render_benchmarks_tab(reports: dict[str, Any]) -> None:
 
     track_c = reports.get("track_c")
     if track_c is not None and not track_c.empty:
-        st.markdown("#### Track C — Pre-Launch Cold-Start Benchmark (No `Votes`)")
+        st.markdown("#### Track C — Pre-Launch Cold-Start Benchmark (No-Votes Proxy)")
         st.caption(
-            "Cold-start performance is strongest when some geographic context is represented in training; "
+            "Evaluates rated venues without `Votes` as a no-Votes cold-start proxy (not a separately validated "
+            "new-opening cohort). Performance is strongest when geographic context appears in training; "
             "predictions for entirely unseen cities are less reliable."
         )
         cols_c = [c for c in ["model", "val_rmse", "test_rmse", "test_mae", "test_r2", "train_sec"] if c in track_c.columns]

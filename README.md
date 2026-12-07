@@ -136,17 +136,21 @@ SQLite files are local development storage and may be lost on hosted app restart
 
 ```text
 task-1/
-├── .github/workflows/ci.yml                   # Linux GitHub Actions CI (lightweight inference + PyTorch determinism)
+├── .devcontainer/devcontainer.json            # Python 3.12 Codespaces/Dev Container configuration
+├── .github/workflows/ci.yml                   # Linux GitHub Actions CI (tests, Ruff lint, AppTest, notebook & holdout eval)
 ├── .github/workflows/refresh-evaluation-reports.yml # Manual full report refresh; model artifacts remain untouched
+├── .github/workflows/refresh-presentation-snapshot.yml # Synchronize presentation & text audit snapshots
 ├── Dataset .csv                               # Raw restaurant dataset (9,551 rows x 21 cols)
 ├── Machine Learning.pdf                       # Cognifyz Task List & Guidelines
+├── DATASET_PROVENANCE.md                      # Dataset source history, age & reuse boundaries
 ├── Task1_Predict_Restaurant_Ratings.ipynb     # Narrative EDA & evaluation notebook (imports src/)
 ├── PROJECT_SCHEDULE.md                        # Synchronized WBS, timeline, risk register & checklist
 ├── README.md                                  # Architecture, benchmark summary & usage guide
 ├── MODEL_REGISTRY.md                          # Frozen artifact registry and promotion policy
 ├── VALIDATION_ROADMAP.md                      # External validation protocol, OOD support & event capture
 ├── POST_DEPLOYMENT_MONITORING.md               # Delayed-label monitoring contract and limitations
-├── pyproject.toml                             # Packaging metadata & optional extras (inference, boost, dl, dev)
+├── app.py                                     # Streamlit interactive prediction & monitoring dashboard
+├── pyproject.toml                             # Packaging metadata, Ruff lint & optional extras
 ├── requirements-inference.txt                 # Minimal portable inference dependencies (no TF/PyTorch/Jupyter)
 ├── requirements-inference-linux.lock          # Pinned Linux (x86_64, Py3.12) inference lockfile via uv
 ├── requirements-app-linux.lock                # Pinned Linux (x86_64, Py3.12) Streamlit runtime lockfile via uv
@@ -164,15 +168,19 @@ task-1/
 │   └── inference.py                           # Validated RestaurantRatingPipeline, SHA-256 manifest & compatibility checks
 ├── scripts/
 │   ├── create_demo_batches.py                  # Reproducible stable/controlled-shift 500-row CSV demo batches
-│   └── extract_presentation_text.py            # Extract editable slide text for final content audit
+│   ├── evaluate_labeled_batch.py               # Retrospective labeled-batch CLI quality evaluation
+│   ├── extract_presentation_text.py            # Extract editable slide text for final content audit
+│   └── refresh_presentation_snapshot.py        # Update deck snapshot numbers and post-save verify
 ├── EVALUATOR_WALKTHROUGH.md                    # Live evaluator walkthrough; no recording required
 ├── tests/
 │   ├── __init__.py
+│   ├── test_app.py                            # Streamlit AppTest UI, upload limit, CSV sanitization & track tests
 │   ├── test_pipeline.py                       # Core leakage, preprocessing, inference & artifact tests
 │   ├── test_new_functionality.py              # Repeated GroupKFold, manifest tampering, monitoring, Unicode & validation tests
-│   ├── test_event_store.py                     # Prediction event persistence and delayed-label tests
-│   ├── test_input_support.py                   # Out-of-domain support diagnostic tests
-│   └── test_model_registry.py                  # Registry-to-manifest SHA-256 consistency tests
+│   ├── test_event_store.py                    # Prediction event persistence and delayed-label tests
+│   ├── test_input_support.py                  # Out-of-domain support diagnostic tests
+│   ├── test_labeled_monitoring.py             # Labeled-batch evaluation CLI & threshold alert tests
+│   └── test_model_registry.py                 # Registry-to-manifest SHA-256 consistency tests
 ├── models/                                    # Train+Val pipelines, manifest.json and model_registry.json
 └── reports/                                   # Frozen test/CV/GroupKFold/geo-holdout CSVs, summary.json & figures/
 ```

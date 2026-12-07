@@ -14,4 +14,4 @@ The machine-readable registry is [models/model_registry.json](models/model_regis
 
 The tracked artifact manifest was created at `2026-12-03T06:17:03Z`. Track B is the rated-quality benchmark and currently points to LightGBM. The December 4 refresh selected XGBoost for all three evaluation tracks, but those refresh candidates were not promoted to the checked-in deployed artifacts.
 
-The dataset checksum is not currently recorded, so the registry explicitly leaves `dataset_sha256` null. Record the SHA-256 of the exact authorized input file on the next controlled training run and regenerate this registry as part of artifact publication.
+The SHA-256 checksum of the supplied `Dataset .csv` (`a6dd60a62021bf7e227a7998eb242b4039b1893c541bf33d`) is recorded under `training_snapshot.dataset_sha256`. Whenever a new authorized input file is received, update this hash and regenerate the registry as part of artifact publication.

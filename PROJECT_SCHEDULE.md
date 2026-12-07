@@ -44,4 +44,4 @@
 - [x] Executed `Task1_Predict_Restaurant_Ratings.ipynb` synced with `src/` and documentation
 - [x] All deliverables committed and pushed to GitHub (`https://github.com/subornoroychowdhury7-afk/task-1`)
 
-*Note: External Cognifyz submission actions (reviewing the final repository and submitting the external program form once released) remain with the intern. A demo video is not a project deliverable.*
+*Note: External Cognifyz program steps (completing 2 additional tasks from the 4-task list, recording a LinkedIn showcase video per `Machine Learning.pdf` Slides 3–5, and submitting the completion form) remain with the intern. For technical repository review, `EVALUATOR_WALKTHROUGH.md` provides a live reproducible inspection guide.*

@@ -252,8 +252,10 @@ def validate_raw_training_dataframe(df: pd.DataFrame, require_target: bool = Tru
         for col in df.columns
         if df[col].isna().any()
     }
-    # Cost validation: reject malformed strings and non-finite values
+    # Cost validation: reject boolean values, malformed strings, and non-finite values
     cost_raw = df["Average Cost for two"]
+    if pd.api.types.is_bool_dtype(cost_raw) or cost_raw.apply(lambda v: isinstance(v, (bool, np.bool_))).any():
+        raise ValueError("Column 'Average Cost for two' must be numeric, got boolean.")
     cost_coerced = pd.to_numeric(cost_raw, errors="coerce")
     # Check for non-numeric strings that became NaN but original was not NaN
     non_numeric_mask = cost_raw.notna() & cost_coerced.isna()

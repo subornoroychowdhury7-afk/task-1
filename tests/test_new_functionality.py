@@ -17,13 +17,11 @@ from src.inference import (
     FEATURE_SCHEMA_VERSION,
     RestaurantRatingPipeline,
     collect_environment_metadata,
-    load_pipeline,
     compute_feature_schema_fingerprint,
     compute_file_sha256,
-    verify_artifact_checksum,
+    load_pipeline,
 )
 from src.monitoring import build_reference_profile, monitor_inference_batch
-from src.models import compute_regression_metrics
 from src.preprocessing import (
     RestaurantFeatureEngineer,
     clean_raw_dataset,
@@ -32,62 +30,24 @@ from src.preprocessing import (
     validate_raw_training_dataframe,
 )
 from src.train_evaluate import (
+    compute_residual_diagnostics,
+    run_geographic_holdout_cv,
     run_group_cv_by_brand,
     run_repeated_group_kfold_cv,
-    run_geographic_holdout_cv,
-    run_chain_group_sensitivity,
-    compute_residual_diagnostics,
 )
+from tests.test_pipeline import _make_synthetic_df
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATASET_PATH = PROJECT_ROOT / "Dataset .csv"
 
 
-def _make_synthetic_df(n: int = 40, seed: int = 42) -> pd.DataFrame:
-    rng = np.random.default_rng(seed)
-    rows = []
-    for i in range(n):
-        is_us = i % 2 == 0
-        cc = 216 if is_us else 1
-        curr = "Dollar($)" if is_us else "Indian Rupees(Rs.)"
-        pr = int((i % 4) + 1)
-        cost = (12 * pr) if is_us else (300 * pr)
-        rows.append({
-            "Restaurant ID": 100000 + i,
-            "Restaurant Name": f"Place {i % 10}",
-            "Country Code": cc,
-            "City": "Springfield" if i < 20 else ("New Delhi" if not is_us else "Austin"),
-            "Address": f"{i} Main Plaza",
-            "Locality": "Downtown",
-            "Locality Verbose": "Downtown, City",
-            "Longitude": -89.65 + rng.normal(0, 0.01) if is_us else 77.21 + rng.normal(0, 0.01),
-            "Latitude": 39.78 + rng.normal(0, 0.01) if is_us else 28.61 + rng.normal(0, 0.01),
-            "Cuisines": "Italian, Pizza" if i % 3 else "North Indian, Chinese",
-            "Average Cost for two": cost,
-            "Currency": curr,
-            "Has Table booking": "Yes" if pr >= 3 else "No",
-            "Has Online delivery": "No" if is_us else "Yes",
-            "Is delivering now": "No",
-            "Switch to order menu": "No",
-            "Price range": pr,
-            "Aggregate rating": round(float(np.clip(2.4 + 0.4 * pr + rng.normal(0, 0.2), 1.8, 4.9)), 1),
-            "Rating color": "Yellow",
-            "Rating text": "Good",
-            "Votes": int(10 + i * 5),
-        })
-    return pd.DataFrame(rows)
-
-
 def test_repeated_group_kfold_cv_different_splits():
     """Verify that repeated GroupKFold produces genuinely different group partitions across repeats."""
     from sklearn.model_selection import GroupKFold
-    from src.train_evaluate import run_repeated_group_kfold_cv
-    from src.preprocessing import normalize_restaurant_name
 
     df = _make_synthetic_df(120)
     clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
     groups = normalize_restaurant_name(clean_df["Restaurant Name"])
-
     # Verify GroupKFold(shuffle=True) actually produces different partitions across repeats
     gkf_r0 = list(GroupKFold(n_splits=5, shuffle=True, random_state=42).split(clean_df, groups=groups))
     gkf_r1 = list(GroupKFold(n_splits=5, shuffle=True, random_state=43).split(clean_df, groups=groups))
@@ -164,13 +124,16 @@ def test_validate_raw_training_dataframe_malformed_inputs():
     with pytest.raises(ValueError, match="0.0"):
         validate_raw_training_dataframe(neg_rating, require_target=True)
 
+    # Test boolean cost rejected
+    bool_cost = df.copy()
+    bool_cost["Average Cost for two"] = bool_cost["Average Cost for two"].astype(object)
+    bool_cost.loc[0, "Average Cost for two"] = True
+    with pytest.raises(ValueError, match="boolean"):
+        validate_raw_training_dataframe(bool_cost, require_target=True)
+
 
 def test_manifest_verification_and_tampering(tmp_path: Path):
     """Test SHA-256 manifest verification and tampering detection."""
-    from src.inference import load_pipeline, compute_file_sha256, verify_artifact_checksum
-    from src.preprocessing import RestaurantFeatureEngineer
-    from sklearn.linear_model import Ridge
-    
     df = _make_synthetic_df(35)
     clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
     fe = RestaurantFeatureEngineer(top_k_cuisines=5, ohe_min_frequency=2, include_votes=True)
@@ -295,10 +258,6 @@ def test_clean_raw_dataset_normalizes_numeric_strings():
 
 def test_track_c_grouped_cv():
     """Test that Track C (no Votes) grouped CV runs correctly."""
-    from src.train_evaluate import run_repeated_group_kfold_cv
-    from src.preprocessing import RestaurantFeatureEngineer
-    from sklearn.linear_model import Ridge
-    
     df = _make_synthetic_df(120)
     clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
     rated_df = clean_df[clean_df["Aggregate rating"] > 0].reset_index(drop=True)
@@ -312,8 +271,6 @@ def test_track_c_grouped_cv():
 
 def test_geographic_holdout_cv():
     """Test geographic holdout CV (unseen cities)."""
-    from src.train_evaluate import run_geographic_holdout_cv
-    
     df = _make_synthetic_df(120)
     clean_df, _ = clean_raw_dataset(df, drop_qa_rows=False)
     rated_df = clean_df[clean_df["Aggregate rating"] > 0].reset_index(drop=True)

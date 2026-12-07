@@ -23,12 +23,12 @@ jobs:
           python-version: "3.12"
           cache: "pip"
           cache-dependency-path: "requirements-inference.txt"
-      - name: Install inference dependencies, test runner and Ruff
+      - name: Install inference dependencies, PostgreSQL driver, test runner and Ruff
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements-inference.txt pytest ruff
-      - name: Lint new event-store and support-diagnostic code
-        run: ruff check src/event_store.py tests/test_event_store.py tests/test_input_support.py tests/test_model_registry.py
+          pip install -r requirements-inference.txt "psycopg[binary]>=3.2.0" pytest ruff
+      - name: Lint Python source, tests, scripts and Streamlit app with Ruff
+        run: ruff check src tests scripts app.py
       - name: Run event-store and out-of-domain tests
         run: pytest -q tests/test_event_store.py tests/test_input_support.py tests/test_model_registry.py
 
@@ -201,6 +201,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[boost,dl,explain,notebook,dev]"
+
+      - name: Verify checked-in notebook has no unexecuted code cells
+        run: |
+          python - <<'EOF'
+          import json
+          with open('Task1_Predict_Restaurant_Ratings.ipynb', encoding='utf-8') as f:
+              nb = json.load(f)
+          code_cells = [(i, c) for i, c in enumerate(nb['cells']) if c['cell_type'] == 'code']
+          unexecuted = [i for i, c in code_cells if c.get('execution_count') is None or not c.get('outputs')]
+          assert not unexecuted, f'Checked-in notebook has unexecuted/empty code cells: {unexecuted}'
+          print(f'Verified all {len(code_cells)} checked-in code cells have saved execution outputs')
+          EOF
 
       - name: Execute notebook headless
         run: |

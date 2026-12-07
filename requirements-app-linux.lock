@@ -73,6 +73,10 @@ pillow==13.0.0
     # via streamlit
 protobuf==7.36.2
     # via streamlit
+psycopg==3.3.9
+    # via -r requirements.txt
+psycopg-binary==3.3.9
+    # via psycopg
 pyarrow==26.0.1
     # via streamlit
 pydeck==0.9.3
@@ -109,6 +113,7 @@ typing-extensions==4.16.0
     # via
     #   altair
     #   anyio
+    #   psycopg
     #   referencing
     #   starlette
     #   streamlit
